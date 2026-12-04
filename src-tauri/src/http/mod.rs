@@ -60,6 +60,30 @@ pub static HTTP_CLIENT: Lazy<Client> = Lazy::new(|| {
         .unwrap()
 });
 
+/// Look up the first VNDB cover for a name, mirroring the web client’s search.
+pub async fn search_vn_cover(name: &str) -> Result<Option<String>> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let results: serde_json::Value = HTTP_CLIENT
+        .post("https://api.vndb.org/kana/vn")
+        .json(&serde_json::json!({
+            "fields": "title,image.url",
+            "filters": ["search", "=", name],
+            "results": 1,
+            "sort": "searchrank",
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(results["results"][0]["image"]["url"]
+        .as_str()
+        .map(str::to_owned))
+}
+
 /// Prepare an image: download (if URL) and cache to disk, returning the content
 /// hash. The image can then be served via the `galimg` custom protocol.
 ///

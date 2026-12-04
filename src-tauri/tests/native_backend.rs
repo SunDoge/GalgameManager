@@ -88,11 +88,19 @@ fn disposable_library_launches_saves_syncs_and_restores() {
                 );
                 bindings::delete_local_archive(host.clone(), 1, archive.clone())?;
                 bindings::pull_archive(host.clone(), 1, archive.clone()).await?;
+                // An existing TAR backup remains readable with SquashFS selected.
+                app_lib::db::CONFIG.lock().settings.archive.algorithm = ArchiveAlgo::SquashfsZstd;
                 fs::write(&save_file, "changed after backup")?;
                 bindings::extract(host.clone(), 1, archive).await?;
                 assert_eq!(fs::read_to_string(&save_file)?, "chapter 2");
+                let compressed = bindings::archive(host.clone(), 1).await?;
+                app_lib::db::CONFIG.lock().settings.archive.algorithm = ArchiveAlgo::Tar;
+                fs::write(&save_file, "changed after compressed backup")?;
+                bindings::extract(host.clone(), 1, compressed).await?;
+                assert_eq!(fs::read_to_string(&save_file)?, "chapter 2");
 
                 bindings::edit_game(&host, GameEdit {
+                    playtime_minutes: None,
                     id: Some(1),
                     name: "Renamed".into(),
                     executable: game.excutable_path,
@@ -111,6 +119,27 @@ fn disposable_library_launches_saves_syncs_and_restores() {
                 ));
                 let remote = bindings::get_remote_config(host.clone()).await?.unwrap();
                 assert_eq!(remote.games[0].name, "Renamed");
+
+                let day = chrono::NaiveDate::from_ymd_opt(2000, 1, 2).unwrap();
+                bindings::set_daily_playtime(&host, 1, day, 75)?;
+                let updated = bindings::get_config()?.games.remove(0);
+                assert_eq!(updated.daily_playtime["2000-01-02"], 75);
+                assert_eq!(
+                    updated.use_time - renamed.use_time,
+                    chrono::TimeDelta::seconds(75)
+                );
+                bindings::set_daily_playtime(&host, 1, day, 30)?;
+                let updated = bindings::get_config()?.games.remove(0);
+                assert_eq!(
+                    updated.use_time - renamed.use_time,
+                    chrono::TimeDelta::seconds(30)
+                );
+                bindings::set_daily_playtime(&host, 1, day, 0)?;
+                assert_eq!(bindings::get_config()?.games[0].use_time, renamed.use_time);
+                bindings::clear_all_daily_playtime(host.clone())?;
+                let stats_cleared = bindings::get_config()?.games.remove(0);
+                assert!(stats_cleared.daily_playtime.is_empty());
+                assert_eq!(stats_cleared.use_time, renamed.use_time);
 
                 let cover_path = save_file.with_file_name("cover.png");
                 image::RgbaImage::from_pixel(2, 2, image::Rgba([19, 86, 160, 255]))

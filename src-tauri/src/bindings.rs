@@ -553,18 +553,28 @@ pub struct GameEdit {
     pub save_paths: Vec<String>,
     pub plugins: Option<Vec<crate::plugin::PluginInstance>>,
     pub steam: Option<crate::steam::SteamInfo>,
+    pub playtime_minutes: Option<u32>,
 }
 
 pub fn edit_game(host: &Host, edit: GameEdit) -> Result<u32> {
-    if let Some(id) = edit.id
-        && edit.plugins.is_some()
-        && crate::exec::is_game_running(id)
-    {
-        return Err(Error::Cloned(
-            "Close the game before changing its plugin list".into(),
-        ));
-    }
     let mut config = CONFIG.lock();
+    let live_updates = match (edit.id, edit.plugins.as_ref()) {
+        (Some(id), Some(plugins)) => {
+            use struct_patch::list::ListPatchOp;
+            let patch = ConfigPatch {
+                games: vec![ListPatchOp::Modify {
+                    id,
+                    value: crate::db::GamePatch {
+                        plugins: Some(plugins.clone()),
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            };
+            crate::plugin::collect_live_updates(&config, &patch, crate::exec::is_game_running)
+        },
+        _ => Vec::new(),
+    };
     let game = if let Some(id) = edit.id {
         config.get_game_by_id_mut(id)?
     } else {
@@ -588,6 +598,13 @@ pub fn edit_game(host: &Host, edit: GameEdit) -> Result<u32> {
     game.name = edit.name;
     game.excutable_path = edit.executable;
     game.save_paths = edit.save_paths;
+    if let Some(minutes) = edit.playtime_minutes {
+        game.use_time = chrono::TimeDelta::new(
+            i64::from(minutes) * 60 + game.use_time.num_seconds().rem_euclid(60),
+            game.use_time.subsec_nanos().max(0) as u32,
+        )
+        .expect("u32 minutes and normalized subseconds fit in TimeDelta");
+    }
     if let Some(plugins) = edit.plugins {
         game.plugins = plugins;
     }
@@ -601,7 +618,39 @@ pub fn edit_game(host: &Host, edit: GameEdit) -> Result<u32> {
     }
     let id = game.id;
     config.force_save_and_emit(host)?;
+    drop(config);
+    if !live_updates.is_empty() {
+        crate::host::tasks::spawn(crate::plugin::dispatch_live_updates(
+            host.clone(),
+            live_updates,
+        ));
+    }
     Ok(id)
+}
+
+/// Change one day and apply the same delta to the all-time counter.
+pub fn set_daily_playtime(
+    host: &Host,
+    id: u32,
+    date: chrono::NaiveDate,
+    seconds: u32,
+) -> Result<()> {
+    let mut config = CONFIG.lock();
+    let game = config.get_game_by_id_mut(id)?;
+    let date = date.to_string();
+    let previous = game.daily_playtime.get(&date).copied().unwrap_or_default();
+    let delta = chrono::TimeDelta::seconds(i64::from(seconds) - i64::from(previous));
+    let total = game
+        .use_time
+        .checked_add(&delta)
+        .ok_or_else(|| Error::Cloned("Playtime is out of range".into()))?;
+    game.use_time = total.max(chrono::TimeDelta::zero());
+    if seconds == 0 {
+        game.daily_playtime.remove(&date);
+    } else {
+        game.daily_playtime.insert(date, seconds);
+    }
+    config.force_save_and_emit(host)
 }
 
 pub fn remove_game(host: &Host, id: u32) -> Result<()> {

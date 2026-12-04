@@ -299,7 +299,16 @@ pub fn restore_impl(
         return Err(io::Error::new(io::ErrorKind::NotFound, "Archive not found").into());
     }
 
-    let file = fs::File::open(&archive_path)?;
+    use io::{Read, Seek};
+
+    let mut file = fs::File::open(&archive_path)?;
+    // The format belongs to the backup, even after it is renamed or the default changes.
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic)?;
+    file.rewind()?;
+    let mut archive_conf = archive_conf.clone();
+    archive_conf.algorithm =
+        if &magic == b"hsqs" { ArchiveAlgo::SquashfsZstd } else { ArchiveAlgo::Tar };
 
     info!(
         "restoring archive: from_path={}, to_paths={:?}",

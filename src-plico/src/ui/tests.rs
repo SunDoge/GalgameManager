@@ -6,6 +6,10 @@ fn original_routes_and_edit_dialog_settle() {
     let mut catalog = sample_catalog();
     catalog.games.truncate(5);
     let mut ui = Tester::new(Manager::new(catalog, None), 1040, 750).unwrap();
+    ui.click("名称").unwrap();
+    assert_eq!(ui.view().sort, 1);
+    ui.click("时长").unwrap();
+    assert_eq!(ui.view().sort, 3);
     ui.click("插件").unwrap();
     assert!(ui.view().page == Page::Plugins);
     ui.click("统计").unwrap();
@@ -59,4 +63,35 @@ fn compact_catalog_reads_without_requiring_other_fields() {
     );
     let view = Manager::new(config, None);
     assert!(!view.chinese && !view.dark);
+}
+
+#[test]
+fn statistics_disabled_state_routes_to_game_settings() {
+    let mut catalog = sample_catalog();
+    catalog.settings.launch.daily_stat = false;
+    let mut ui = Tester::new(Manager::new(catalog, None), 1040, 750).unwrap();
+    ui.click("统计").unwrap();
+    assert!(ui.view().page == Page::Statistics);
+    ui.click("前往设置").unwrap();
+    assert!(ui.view().page == Page::Settings);
+    assert_eq!(ui.view().settings_tab, 1);
+}
+
+#[test]
+fn plugins_expand_and_settings_tabs_switch() {
+    let mut ui = Tester::new(Manager::new(sample_catalog(), None), 1040, 750).unwrap();
+    ui.click("插件").unwrap();
+    assert_eq!(ui.view().expanded_plugin, None);
+    ui.click("执行外部命令").unwrap();
+    assert_eq!(ui.view().expanded_plugin, Some(0));
+    ui.click("执行外部命令").unwrap();
+    assert_eq!(ui.view().expanded_plugin, None);
+
+    ui.click("设置").unwrap();
+    ui.click("设备").unwrap();
+    assert_eq!(ui.view().settings_tab, 2);
+    ui.click("外观").unwrap();
+    assert_eq!(ui.view().settings_tab, 3);
+    ui.click("通用").unwrap();
+    assert_eq!(ui.view().settings_tab, 0);
 }

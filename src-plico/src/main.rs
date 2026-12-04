@@ -1,4 +1,6 @@
+mod backend;
 mod catalog;
+mod demo;
 mod icons;
 mod ui;
 
@@ -7,64 +9,106 @@ use snafu::{ResultExt, Snafu};
 use std::path::PathBuf;
 
 #[derive(usage_rs::Cli)]
-#[usage(
-    bin = "galgamemanager-plico",
-    about = "Native GalgameManager UI preview",
-    version
-)]
+#[usage(bin = "galgamemanager-plico", about = "Native GalgameManager", version)]
 struct Args {
-    /// Load a GalgameManager TOML catalog in read-only mode.
+    /// Import a GalgameManager configuration into a new profile.
     #[usage(long)]
     config: Option<PathBuf>,
-    /// Show a local sample catalog.
+    /// Store the native library, cache, and archives in this directory.
+    #[usage(long)]
+    profile: Option<PathBuf>,
+    /// Use a disposable library with fictional covers and executable fixtures.
     #[usage(long)]
     demo: bool,
 }
 
 #[derive(Debug, Snafu)]
 enum Error {
-    #[snafu(display("could not read {}: {source}", path.display()))]
-    ConfigRead {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    #[snafu(display("could not parse {}: {source}", path.display()))]
-    ConfigParse {
-        path: PathBuf,
-        source: toml::de::Error,
-    },
+    #[snafu(display("could not prepare the game library: {source}"))]
+    Profile { source: std::io::Error },
+    #[snafu(display("game library error: {source}"))]
+    Backend { source: galgame_core::error::Error },
     #[snafu(display("could not open GalgameManager: {source}"))]
     Window { source: plico_desktop::DesktopError },
 }
 
 fn main() -> Result<(), Error> {
+    if demo::is_game_process() {
+        return demo::run_game().context(ProfileSnafu);
+    }
     let args = Args::parse();
-    let path = args.config.clone().or_else(catalog::default_config);
-    let catalog = if args.demo {
-        ui::sample_catalog()
-    } else if let Some(path) = &path {
-        match std::fs::read_to_string(path) {
-            Ok(contents) => catalog::parse(&contents).context(ConfigParseSnafu { path })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && args.config.is_none() => {
-                Default::default()
-            },
-            Err(source) => {
-                return Err(Error::ConfigRead {
-                    path: path.clone(),
-                    source,
-                });
-            },
-        }
+    let original = catalog::default_config();
+    let temp = if args.demo { Some(tempfile::tempdir().context(ProfileSnafu)?) } else { None };
+    let root = if let Some(temp) = &temp {
+        temp.path().canonicalize().context(ProfileSnafu)?
+    } else if let Some(profile) = args.profile {
+        profile
     } else {
-        Default::default()
+        home::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".config/GalgameManager-plico")
     };
-    let view = ui::Manager::new(catalog, path.as_deref());
-    plico_desktop::run_source(
-        Source::new(view),
-        WindowOptions::new()
-            .title("GalgameManager")
-            .initial_inner_size(1040, 750)
-            .min_inner_size(620, 520),
-    )
-    .context(WindowSnafu)
+    let seed = if args.demo {
+        let executable = std::env::current_exe().context(ProfileSnafu)?;
+        Some(demo::seed(&root, &executable).context(ProfileSnafu)?)
+    } else {
+        None
+    };
+    let import =
+        if args.demo { None } else { args.config.or_else(|| original.filter(|p| p.is_file())) };
+    let backend =
+        backend::Backend::start(root.clone(), import.as_deref(), seed).context(BackendSnafu)?;
+    let catalog = backend.catalog().context(BackendSnafu)?;
+    let mut view = ui::Manager::new(catalog, Some(&root.join("config.toml")));
+    view.connect(backend);
+    let options = WindowOptions::new()
+        .title(if args.demo { "GalgameManager · Demo" } else { "GalgameManager" })
+        .initial_inner_size(1040, 750)
+        .min_inner_size(620, 520);
+    let mut event_loop = plico_desktop::EventLoopOptions::default();
+    if !args.demo
+        && let Some((client, extension)) = tray()
+    {
+        view.connect_tray(client);
+        event_loop.extensions.push(Box::new(extension));
+    }
+    plico_desktop::run_windows(vec![(Box::new(Source::new(view)), options)], event_loop)
+        .context(WindowSnafu)?;
+    Ok(())
+}
+
+fn tray() -> Option<(
+    plico_desktop::desktop::DesktopClient,
+    plico_desktop::desktop::DesktopExtension,
+)> {
+    use plico_desktop::desktop::{DesktopOptions, MenuAction, TrayImage, TrayItem, integration};
+    let image = image::load_from_memory(include_bytes!("../../src-tauri/icons/32x32.png"))
+        .ok()?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    let item = |id: &str, label: &str, action| TrayItem::Action {
+        id: id.into(),
+        label: label.into(),
+        action,
+    };
+    integration(DesktopOptions {
+        app_id: "com.absx.galgamemanager.plico".into(),
+        title: "GalgameManager".into(),
+        window: plico_desktop::initial_window_resource_key(0),
+        image: TrayImage {
+            rgba: image.into_raw(),
+            width,
+            height,
+            macos_template: false,
+        },
+        menu: vec![
+            item("show", "Show GalgameManager", MenuAction::ShowWindow),
+            item("upload", "Upload configuration", MenuAction::Emit),
+            TrayItem::Separator,
+            item("quit", "Quit", MenuAction::Exit),
+        ],
+        close_to_tray: true,
+        notifications_enabled: true,
+    })
+    .ok()
 }

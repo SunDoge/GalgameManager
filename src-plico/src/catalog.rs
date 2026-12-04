@@ -123,6 +123,7 @@ pub fn default_config() -> Option<PathBuf> {
     home::home_dir().map(|home| home.join(".config/GalgameManager/config.toml"))
 }
 
+#[cfg(test)]
 pub fn parse(contents: &str) -> Result<Catalog, toml::de::Error> {
     toml::from_str(contents)
 }

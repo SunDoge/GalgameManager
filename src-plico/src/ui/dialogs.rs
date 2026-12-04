@@ -6,6 +6,12 @@ pub(super) enum Dialog {
     None,
     Edit(Edit),
     Saves(u32),
+    RemoveGame(u32),
+    Steam,
+    Device {
+        name: String,
+        variables: String,
+    },
 }
 
 #[derive(Default)]
@@ -15,6 +21,26 @@ pub(super) struct Edit {
     exe: String,
     image: String,
     save_paths: String,
+    plugins: String,
+    show_plugins: bool,
+}
+
+pub(super) struct RenameArchive {
+    local: bool,
+    old: String,
+    name: String,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Picker {
+    Cover,
+    Executable,
+    SaveDirectory,
+}
+
+enum ArchiveAction {
+    Run(SaveAction),
+    Rename { local: bool, name: String },
 }
 
 impl Manager {
@@ -28,13 +54,106 @@ impl Manager {
                 .unwrap_or_default(),
             image: game.and_then(|g| g.image_url.clone()).unwrap_or_default(),
             save_paths: game.map(|g| g.save_paths.join("\n")).unwrap_or_default(),
+            plugins: id
+                .filter(|_| self.backend.is_some())
+                .and_then(|id| {
+                    let config = galgame_core::db::CONFIG.lock();
+                    config
+                        .get_game_by_id(id)
+                        .ok()
+                        .and_then(|game| serde_json::to_string_pretty(&game.plugins).ok())
+                })
+                .unwrap_or_else(|| "[]".into()),
+            show_plugins: false,
         });
         self.modal.open();
     }
 
-    pub(super) fn open_saves(&mut self, id: u32) {
+    pub(super) fn open_saves(&mut self, id: u32, action: SaveAction) {
         self.dialog = Dialog::Saves(id);
+        self.archives = None;
+        self.confirm_archive = None;
+        self.rename_archive = None;
         self.modal.open();
+        if let Some(backend) = &self.backend {
+            backend.save_action(id, action);
+        }
+    }
+
+    pub(super) fn open_steam(&mut self) {
+        if let Some(backend) = &self.backend {
+            self.steam_games = None;
+            self.dialog = Dialog::Steam;
+            self.modal.open();
+            backend.list_steam();
+        }
+    }
+
+    pub(super) fn open_device(&mut self) {
+        let config = galgame_core::db::CONFIG.lock();
+        let device = config.get_device();
+        self.dialog = Dialog::Device {
+            name: device.map(|d| d.name.clone()).unwrap_or_default(),
+            variables: device
+                .and_then(|d| serde_json::to_string_pretty(&d.variables).ok())
+                .unwrap_or_else(|| "{}".into()),
+        };
+        self.modal.open();
+    }
+
+    fn pick_path(&mut self, picker: Picker) {
+        use plico_platform::effect::{DialogFilter, EffectPayload, OpenDialogRequest};
+        if self.picker.is_some() {
+            return;
+        }
+        let effect = match picker {
+            Picker::Cover => EffectPayload::DialogOpen(OpenDialogRequest {
+                filters: vec![DialogFilter {
+                    name: tr(self.chinese, "封面图片", "Cover images").into(),
+                    extensions: ["png", "jpg", "jpeg", "webp", "gif"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                }],
+                ..Default::default()
+            }),
+            Picker::Executable => EffectPayload::DialogOpen(Default::default()),
+            Picker::SaveDirectory => EffectPayload::DialogPickDirectory(Default::default()),
+        };
+        self.picker = Some((self.file_effects.push(effect), picker));
+    }
+
+    pub(super) fn apply_picker(
+        &mut self,
+        picker: Picker,
+        result: plico_platform::effect::EffectResult,
+    ) -> bool {
+        use plico_platform::effect::EffectResult;
+        match result {
+            EffectResult::DialogPaths(Some(paths))
+                if let Dialog::Edit(edit) = &mut self.dialog
+                    && self.modal.is_open()
+                    && let Some(path) = paths.first().cloned() =>
+            {
+                match picker {
+                    Picker::Cover => edit.image = path,
+                    Picker::Executable => edit.exe = path,
+                    Picker::SaveDirectory => {
+                        if !edit.save_paths.lines().any(|saved| saved == path) {
+                            if !edit.save_paths.is_empty() {
+                                edit.save_paths.push('\n');
+                            }
+                            edit.save_paths.push_str(&path);
+                        }
+                    },
+                }
+                true
+            },
+            EffectResult::Error { message, .. } => {
+                self.status = Some(message);
+                true
+            },
+            _ => false,
+        }
     }
 
     #[component]
@@ -43,6 +162,10 @@ impl Manager {
         let zh = self.chinese;
         let mut close = false;
         let mut save = false;
+        let mut archive_action = None;
+        let mut delete_game = None;
+        let mut picker_request = None;
+        let connected = self.backend.is_some();
         let width = (cx.viewport_width() - 32.).clamp(240., 620.);
         match &mut self.dialog {
             Dialog::None => {},
@@ -64,10 +187,20 @@ impl Manager {
                             }
                             column(cx).width(0.).grow(1.).gap(10.) + |cx| {
                                 field(cx, tr(zh, "游戏名称", "Game name"), &mut edit.name);
-                                field(cx, tr(zh, "封面图片", "Cover image"), &mut edit.image);
-                                field(cx, tr(zh, "启动路径", "Executable"), &mut edit.exe);
+                                if path_field(cx, tr(zh, "封面图片", "Cover image"), &mut edit.image) {
+                                    picker_request = Some(Picker::Cover);
+                                }
+                                if path_field(cx, tr(zh, "启动路径", "Executable"), &mut edit.exe) {
+                                    picker_request = Some(Picker::Executable);
+                                }
                                 let label = tr(zh, "存档路径", "Save paths");
-                                text(cx, label).font_size(12).weight(600);
+                                row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+                                    text(cx, label).width(0.).grow(1.).font_size(12).weight(600);
+                                    if button(cx).text(tr(zh, "添加目录", "Add folder")).clicked() {
+                                        picker_request =
+                                            Some(Picker::SaveDirectory);
+                                    }
+                                };
                                 text_area(cx, label, &mut edit.save_paths).width_percent(100.)
                                     .height(68.);
                             };
@@ -82,11 +215,42 @@ impl Manager {
                                 ),
                             ).font_size(12).color(Color::Muted);
                         }
+                        if let Some(status) = self.status.as_ref() {
+                            text(cx, status).width_percent(100.).font_size(12).ellipsis(true)
+                                .color(Color::Danger);
+                        }
+                        if connected && edit.id.is_some() {
+                            if button(cx).text(tr(zh, "游戏插件配置", "Game plugins")).clicked() {
+                                edit.show_plugins = !edit.show_plugins;
+                            }
+                            if edit.show_plugins {
+                                text_area(cx, "Plugin configuration (JSON)", &mut edit.plugins).width_percent(100.).height(86.);
+                            }
+                        }
                         row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
                             text(
                                 cx,
-                                tr(zh, "更改仅在本次预览中生效", "Changes apply to this preview only"),
+                                if connected {
+                                    tr(zh, "保存到当前游戏库", "Save to the current library")
+                                } else {
+                                    tr(zh, "更改仅在本次预览中生效", "Changes apply to this preview only")
+                                },
                             ).width(0.).grow(1.).font_size(11).color(Color::Muted).ellipsis(true);
+                            if let Some(id) = edit.id
+                                && let Some(backend) = &self.backend
+                                && button(cx).aria_label(tr(zh, "打开目录", "Open game directory")).children(|cx| {
+                                    icon(cx, &icons::FOLDER).size(16., 16.);
+                                }).response.clicked()
+                            {
+                                backend.open_game_folder(id);
+                            }
+                            if connected
+                                && let Some(id) = edit.id
+                                && button(cx).text(tr(zh, "移除条目", "Remove entry")).color(Color::Danger)
+                                    .clicked()
+                            {
+                                delete_game = Some(id);
+                            }
                             close |=
                                 button(cx).text(tr(zh, "取消", "Cancel")).clicked();
                             save |= button(cx).text(tr(zh, "保存更改", "Save changes"))
@@ -97,32 +261,243 @@ impl Manager {
                 };
             },
             Dialog::Saves(id) => {
-                let game = self.catalog.games.iter().find(|game| game.id == *id);
+                let id = *id;
                 modal(cx, &mut self.modal).width(width).title(tr(zh, "存档管理", "Manage saves")) + |cx| {
                     column(cx).width_percent(100.).min_height(210.).gap(12.) + |cx| {
-                        if let Some(game) = game {
-                            text(cx, &game.name).font_size(15).weight(700);
-                            for (index, path) in game.save_paths.iter().enumerate() {
-                                cx.keyed(index as u64, |cx| {
-                                    row(cx).width_percent(100.).height(36.).gap(8.).align(Align::Center) + |cx| {
-                                        icon(cx, &icons::FOLDER).size(16., 16.).color(Color::Info);
-                                        text(cx, path).width(0.).grow(1.).ellipsis(true);
-                                    };
-                                });
+                        row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+                            if let Some(game) =
+                                self.catalog.games.iter().find(|game| game.id == id)
+                            {
+                                text(cx, &game.name).width(0.).grow(1.).font_size(15).weight(700)
+                                    .ellipsis(true);
+                            }
+                            if button(cx).text(tr(zh, "创建备份", "Back up")).disabled(!connected).clicked() {
+                                archive_action =
+                                    Some((id, ArchiveAction::Run(SaveAction::Backup)));
+                            }
+                            if button(cx).text(tr(zh, "刷新", "Refresh")).disabled(!connected).clicked() {
+                                archive_action =
+                                    Some((id, ArchiveAction::Run(SaveAction::List)));
+                            }
+                        };
+                        if let Some((_, local, remote)) = &self.archives {
+                            let has_remote =
+                                self.catalog.settings.storage.provider.selection() != 0;
+                            scroll(cx).width_percent(100.).height(240.).gap(6.) + |cx| {
+                                if local.is_empty() && remote.is_empty() {
+                                    text(cx, tr(zh, "没有存档备份", "No backups yet")).font_size(13)
+                                        .color(Color::Muted);
+                                }
+                                for (index, archive) in local.iter().enumerate() {
+                                    cx.keyed(index as u64, |cx| {
+                                        if let Some(action) = archive_row(cx, &archive.name, zh, true,
+                                            has_remote) {
+                                            archive_action = Some((id, action));
+                                        }
+                                    });
+                                }
+                                for (index, archive) in remote.iter().enumerate() {
+                                    cx.keyed((index + local.len()) as u64, |cx| {
+                                        if let Some(action) = archive_row(cx, &archive.name, zh, false,
+                                            has_remote) {
+                                            archive_action = Some((id, action));
+                                        }
+                                    });
+                                }
+                            };
+                        } else {
+                            text(
+                                cx,
+                                if connected {
+                                    tr(zh, "正在读取存档…", "Loading backups…")
+                                } else {
+                                    tr(zh, "存档服务未连接", "Archives are unavailable")
+                                },
+                            ).font_size(13).color(Color::Muted);
+                        }
+                        if let Some(rename) = &mut self.rename_archive {
+                            let mut apply = false;
+                            let mut cancel = false;
+                            row(cx).width_percent(100.).align(Align::Center).gap(6.) + |cx| {
+                                text_input_string(cx, tr(zh, "新文件名", "New filename"), &mut rename.name).width(0.).grow(1.);
+                                cancel =
+                                    button(cx).text(tr(zh, "取消", "Cancel")).clicked();
+                                apply = button(cx).text(tr(zh, "保存名称", "Save name"))
+                                    .disabled(rename.name.trim().is_empty()).clicked();
+                            };
+                            if apply && let Some(backend) = &self.backend {
+                                let action = if rename.local {
+                                    SaveAction::RenameLocal(rename.old.clone(), rename.name.trim().into())
+                                } else {
+                                    SaveAction::RenameRemote(rename.old.clone(), rename.name.trim().into())
+                                };
+                                backend.save_action(id, action);
+                            }
+                            if apply || cancel {
+                                self.rename_archive = None;
                             }
                         }
-                        text(cx, tr(zh, "存档列表尚未连接", "Archive list is not connected")).font_size(13).color(Color::Muted);
+                        if self.confirm_archive.is_some() {
+                            row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+                                text(cx, tr(zh, "确认覆盖当前存档或删除所选备份？", "Confirm replacing the current saves or deleting this backup?"))
+                                    .width(0.).grow(1.).font_size(12);
+                                if button(cx).text(tr(zh, "取消", "Cancel")).clicked() {
+                                    self.confirm_archive = None;
+                                }
+                                if button(cx).text(tr(zh, "确认操作", "Confirm action")).clicked()
+                                    && let Some(action) = self.confirm_archive.take()
+                                    && let Some(backend) = &self.backend
+                                {
+                                    backend.save_action(id, action);
+                                }
+                            };
+                        }
+                        if let Some(status) = &self.status {
+                            text(cx, status).width_percent(100.).font_size(12).ellipsis(true)
+                                .color(Color::Muted);
+                        }
                     };
                 };
             },
+            Dialog::Steam => {
+                modal(cx, &mut self.modal).width(width).title(tr(zh, "导入 Steam 游戏", "Import Steam games")) + |cx| {
+                    scroll(cx).width_percent(100.).height(280.).gap(8.)
+                        + |cx| match &self.steam_games {
+                            None => {
+                                text(cx, tr(zh, "扫描中…", "Scanning library…"));
+                            },
+                            Some(games) if games.is_empty() => {
+                                text(cx, tr(zh, "没有可导入的游戏", "No games available to import"));
+                            },
+                            Some(games) => {
+                                for game in games {
+                                    cx.keyed(u64::from(game.appid), |cx| {
+                                        row(cx).width_percent(100.).gap(8.).align(Align::Center) + |cx| {
+                                            text(cx, &game.name).width(0.).grow(1.).ellipsis(true);
+                                            if button(cx).text(tr(zh, "导入", "Import")).clicked()
+                                                && let Some(backend) = &self.backend
+                                            {
+                                                match backend.import_steam(game.clone()) {
+                                                    Ok(()) => close = true,
+                                                    Err(error) => {
+                                                        self.status = Some(error.to_string())
+                                                    },
+                                                }
+                                            }
+                                        };
+                                    });
+                                }
+                            },
+                        };
+                    if let Some(status) = self.status.as_deref() {
+                        text(cx, status).font_size(12).color(Color::Muted);
+                    }
+                };
+            },
+            Dialog::Device { name, variables } => {
+                modal(cx, &mut self.modal).width(width).title(tr(zh, "编辑当前设备", "Edit current device")) + |cx| {
+                    column(cx).width_percent(100.).gap(10.) + |cx| {
+                        field(cx, tr(zh, "设备名称", "Device name"), name);
+                        let label = tr(zh, "路径变量（JSON）", "Path variables (JSON)");
+                        text(cx, label).font_size(12);
+                        text_area(cx, label, variables).width_percent(100.).height(155.);
+                        if let Some(status) = self.status.as_deref() {
+                            text(cx, status).font_size(12).color(Color::Danger);
+                        }
+                        if button(cx).text(tr(zh, "保存设备", "Save device")).clicked()
+                            && let Some(backend) = &self.backend
+                        {
+                            match serde_json::from_str(variables).map_err(Into::into).and_then(|parsed| {
+                                galgame_core::bindings::edit_current_device(&backend.host, name.clone(), parsed)
+                            }) {
+                                Ok(()) => close = true,
+                                Err(error) => self.status = Some(error.to_string()),
+                            }
+                        }
+                    };
+                };
+            },
+            Dialog::RemoveGame(id) => {
+                let id = *id;
+                modal(cx, &mut self.modal).width(width).title(tr(zh, "移除游戏条目", "Remove game entry")) + |cx| {
+                    text(cx, tr(zh, "游戏安装文件和存档备份会保留。", "Installed files and backups will be retained."));
+                    if button(cx).text(tr(zh, "取消", "Cancel")).clicked() {
+                        close = true;
+                    }
+                    if button(cx).text(tr(zh, "确认移除", "Remove game")).clicked()
+                        && let Some(backend) = &self.backend
+                    {
+                        match backend.remove_game(id) {
+                            Ok(()) => close = true,
+                            Err(error) => self.status = Some(error.to_string()),
+                        }
+                    }
+                };
+            },
         }
-        if save && let Dialog::Edit(edit) = std::mem::take(&mut self.dialog) {
-            self.save_preview(edit);
-            close = true;
+        if let Some(id) = delete_game {
+            self.dialog = Dialog::RemoveGame(id);
+        }
+        match archive_action {
+            Some((
+                _,
+                ArchiveAction::Run(
+                    action @ (SaveAction::Restore(_)
+                    | SaveAction::DeleteLocal(_)
+                    | SaveAction::DeleteRemote(_)),
+                ),
+            )) => self.confirm_archive = Some(action),
+            Some((id, ArchiveAction::Run(action))) => {
+                if let Some(backend) = &self.backend {
+                    backend.save_action(id, action);
+                }
+            },
+            Some((_, ArchiveAction::Rename { local, name })) => {
+                self.rename_archive = Some(RenameArchive {
+                    local,
+                    old: name.clone(),
+                    name,
+                });
+            },
+            None => {},
+        }
+        if save && let Dialog::Edit(edit) = &self.dialog {
+            if let Some(backend) = &self.backend {
+                let result = self.backend_edit(backend, edit);
+                match result {
+                    Ok(()) => {
+                        self.status = None;
+                        close = true;
+                    },
+                    Err(error) => self.status = Some(error.to_string()),
+                }
+            } else if let Dialog::Edit(edit) = std::mem::take(&mut self.dialog) {
+                self.save_preview(edit);
+                close = true;
+            }
+        }
+        if let Some(request) = picker_request {
+            self.pick_path(request);
         }
         if close {
+            self.picker = None;
             self.modal.close();
         }
+    }
+
+    fn backend_edit(&self, backend: &Backend, edit: &Edit) -> galgame_core::error::Result<()> {
+        let plugins =
+            if edit.show_plugins { Some(serde_json::from_str(&edit.plugins)?) } else { None };
+        backend.edit_game(galgame_core::bindings::GameEdit {
+            id: edit.id,
+            name: edit.name.trim().to_owned(),
+            executable: nonempty(&edit.exe),
+            cover: nonempty(&edit.image),
+            save_paths: edit.save_paths.lines().filter_map(nonempty).collect(),
+            plugins,
+            steam: None,
+        })?;
+        Ok(())
     }
 
     fn save_preview(&mut self, edit: Edit) {
@@ -159,10 +534,70 @@ impl Manager {
     }
 }
 
+fn nonempty(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+#[component]
+#[rustfmt::skip]
+fn archive_row(
+    cx: &mut UiContext,
+    name: &str,
+    zh: bool,
+    local: bool,
+    has_remote: bool,
+) -> Option<ArchiveAction> {
+    let mut action = None;
+    row(cx).width_percent(100.).height(38.).align(Align::Center).gap(6.).padding_x(6.).background(Color::Panel)
+        .radius(6.) + |cx|
+    {
+        text(cx, name).width(0.).grow(1.).font_size(12).ellipsis(true);
+        if local {
+            if button(cx).text(tr(zh, "恢复", "Restore")).clicked() {
+                action = Some(ArchiveAction::Run(SaveAction::Restore(name.into())));
+            }
+            if has_remote && button(cx).text(tr(zh, "上传", "Upload")).clicked() {
+                action = Some(ArchiveAction::Run(SaveAction::Upload(name.into())));
+            }
+        } else if button(cx).text(tr(zh, "下载", "Download")).clicked() {
+            action = Some(ArchiveAction::Run(SaveAction::Download(name.into())));
+        }
+        if button(cx).text(tr(zh, "重命名", "Rename")).clicked() {
+            action = Some(ArchiveAction::Rename {
+                local,
+                name: name.into(),
+            });
+        }
+        if button(cx).text(tr(zh, "删除", "Delete")).color(Color::Danger).clicked() {
+            action = Some(ArchiveAction::Run(if local {
+                SaveAction::DeleteLocal(name.into())
+            } else {
+                SaveAction::DeleteRemote(name.into())
+            }));
+        }
+    };
+    action
+}
+
 #[component]
 fn field(cx: &mut UiContext, label: &str, value: &mut String) {
     text(cx, label).font_size(12).weight(600);
     text_input_string(cx, label, value)
         .width_percent(100.)
         .height(34.);
+}
+
+#[component]
+#[rustfmt::skip]
+fn path_field(cx: &mut UiContext, label: &str, value: &mut String) -> bool {
+    let mut clicked = false;
+    text(cx, label).font_size(12).weight(600);
+    row(cx).width_percent(100.).gap(6.).align(Align::Center) + |cx| {
+        text_input_string(cx, label, value).width(0.).grow(1.).height(34.);
+        clicked = button(cx).aria_label(format!("Choose {label}")).width(36.).height(34.).children(|cx| {
+            icon(cx, &icons::FOLDER).size(15., 15.);
+        }).response.clicked();
+    };
+    clicked
 }

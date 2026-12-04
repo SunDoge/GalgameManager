@@ -7,6 +7,8 @@ const GAP: f32 = 24.;
 #[derive(Clone, Copy)]
 enum Action {
     Edit(u32),
+    Launch(u32),
+    Backup(u32),
     Saves(u32),
     Add,
 }
@@ -28,17 +30,23 @@ impl Manager {
         }
         let title = tr(chinese, "游戏列表", "Game library");
         let sorts = if chinese { ["默认", "名称", "最近", "时长"] } else { ["Default", "Name", "Recent", "Time"] };
+        let footer = if self.status.is_some() { 32. } else { 0. };
         let mut action = None;
+        let mut steam = false;
         column(cx).width_percent(100.).height_percent(100.).padding(16.).gap(16.) + |cx| {
             row(cx).height(28.).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
                 text(cx, title).width(0.).grow(1.).font_size(24).weight(700).ellipsis(true);
+                if cfg!(windows) && self.backend.is_some() {
+                    steam = button(cx).text(tr(chinese, "导入 Steam", "Import Steam")).clicked();
+                }
                 segmented(cx, &mut self.sort, &sorts);
             };
             let columns = (((available + GAP) / (MIN_CARD + GAP)).floor() as usize).max(1);
             let card_width =
                 ((available - GAP * (columns - 1) as f32) / columns as f32).max(1.);
             let count = (order.len() + 1).div_ceil(columns);
-            virtual_list(cx, count, CARD_HEIGHT + GAP).width(available).height((viewport - 76.).max(150.)).rows(
+            virtual_list(cx, count, CARD_HEIGHT + GAP).width(available).height((viewport - 76. - footer).max(150.))
+                .rows(
                 |row| {
                     order.get(row * columns).map_or(u64::MAX, |&index| u64::from(games[index].id))
                 },
@@ -49,9 +57,14 @@ impl Manager {
                             if let Some(&index) = order.get(index) {
                                 let game = &games[index];
                                 cx.keyed(u64::from(game.id), |cx| {
-                                    if let Some(selected) =
-                                        game_card(cx, game, chinese, card_width)
-                                    {
+                                    if let Some(selected) = game_card(
+                                        cx,
+                                        game,
+                                        chinese,
+                                        card_width,
+                                        self.backend.as_ref().is_some_and(|b| b.is_running(game.id))
+                                            || self.pending_launch.contains(&game.id),
+                                    ) {
                                         action = Some(selected);
                                     }
                                 });
@@ -63,9 +76,23 @@ impl Manager {
                 },
             );
         };
+        if steam {
+            self.open_steam();
+        }
         match action {
             Some(Action::Edit(id)) => self.open_editor(Some(id)),
-            Some(Action::Saves(id)) => self.open_saves(id),
+            Some(Action::Launch(id)) => {
+                if let Some(backend) = &self.backend {
+                    self.pending_launch.insert(id);
+                    backend.launch(id);
+                } else {
+                    self.open_editor(Some(id));
+                }
+            },
+            Some(Action::Backup(id)) => {
+                self.open_saves(id, SaveAction::Backup);
+            },
+            Some(Action::Saves(id)) => self.open_saves(id, SaveAction::List),
             Some(Action::Add) => self.open_editor(None),
             None => {},
         }
@@ -98,21 +125,31 @@ pub(super) fn cover(cx: &mut UiContext, game: &Game, width: f32, height: f32) {
 
 #[component]
 #[rustfmt::skip]
-fn game_card(cx: &mut UiContext, game: &Game, chinese: bool, width: f32) -> Option<Action> {
+fn game_card(
+    cx: &mut UiContext,
+    game: &Game,
+    chinese: bool,
+    width: f32,
+    running: bool,
+) -> Option<Action> {
     let mut action = None;
     column(cx).width(width).height(CARD_HEIGHT).radius(10.).clip(true).background(Color::Panel)
         .border(1., Color::Border) + |cx|
     {
         let clicked = button(cx).aria_label(&game.name).width_percent(100.).height(208.).padding(0.)
-            .children(|cx| cover(cx, game, (width - 2.).max(1.), 208.)).response.clicked();
+            .disabled(running).children(|cx| cover(cx, game, (width - 2.).max(1.), 208.)).response.clicked();
         if clicked {
-            action = Some(Action::Edit(game.id));
+            action = Some(Action::Launch(game.id));
         }
         column(cx).width_percent(100.).grow(1.).padding_x(12.).padding_y(6.).gap(3.) + |cx| {
             text(cx, &game.name).width_percent(100.).font_size(15).weight(700).ellipsis(true);
             row(cx).width_percent(100.).align(Align::Center).gap(6.) + |cx| {
-                let last = game.last_played_time.as_deref().and_then(|value| value.get(..10))
-                    .unwrap_or(tr(chinese, "未游玩", "Never played"));
+                let last = if running {
+                    tr(chinese, "游玩中", "Playing")
+                } else {
+                    game.last_played_time.as_deref().and_then(|value| value.get(..10))
+                        .unwrap_or(tr(chinese, "未游玩", "Never played"))
+                };
                 text(cx, last).width(0.).grow(1.).font_size(10).color(Color::Muted).ellipsis(true);
                 text(cx, catalog::duration(game.use_time.0)).font_size(10).color(Color::Muted);
             };
@@ -122,7 +159,7 @@ fn game_card(cx: &mut UiContext, game: &Game, chinese: bool, width: f32) -> Opti
                 }
                 if icon_button(cx, &icons::CLOUD_UPLOAD, tr(chinese, "备份存档", "Back up saves"),
                     Color::Success) {
-                    action = Some(Action::Saves(game.id));
+                    action = Some(Action::Backup(game.id));
                 }
                 if icon_button(cx, &icons::REFRESH_CW, tr(chinese, "存档管理", "Manage saves"), Color::Warning) {
                     action = Some(Action::Saves(game.id));

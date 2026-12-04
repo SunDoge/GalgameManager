@@ -1,8 +1,10 @@
 mod dialogs;
 mod library;
 mod pages;
+mod storage;
 
 use crate::{
+    backend::{Backend, Message, SaveAction},
     catalog::{self, Catalog, Game},
     icons,
 };
@@ -37,6 +39,21 @@ pub struct Manager {
     cover_updates: mpsc::Receiver<CoverUpdate>,
     cover_tx: Option<mpsc::Sender<CoverUpdate>>,
     cover_jobs: Vec<(u32, Vec<std::path::PathBuf>)>,
+    backend: Option<Backend>,
+    tray: Option<plico_desktop::desktop::DesktopClient>,
+    archives: Option<(
+        u32,
+        Vec<galgame_core::archive::ArchiveInfo>,
+        Vec<galgame_core::archive::ArchiveInfo>,
+    )>,
+    status: Option<String>,
+    confirm_archive: Option<SaveAction>,
+    rename_archive: Option<dialogs::RenameArchive>,
+    steam_games: Option<Vec<galgame_core::steam::SteamGameEntry>>,
+    storage_editor: Option<storage::StorageEditor>,
+    file_effects: plico_platform::effect::EffectQueue,
+    picker: Option<(plico_platform::effect::EffectId, dialogs::Picker)>,
+    pending_launch: std::collections::HashSet<u32>,
 }
 
 impl Manager {
@@ -70,6 +87,89 @@ impl Manager {
             cover_updates,
             cover_tx: Some(cover_tx),
             cover_jobs,
+            backend: None,
+            tray: None,
+            archives: None,
+            status: None,
+            confirm_archive: None,
+            rename_archive: None,
+            steam_games: None,
+            storage_editor: None,
+            file_effects: Default::default(),
+            picker: None,
+            pending_launch: Default::default(),
+        }
+    }
+    pub fn connect(&mut self, backend: Backend) {
+        for game in &self.catalog.games {
+            if let Some(url) = game.image_url.as_deref()
+                && (url.starts_with("https://") || url.starts_with("http://"))
+                && !self
+                    .cover_jobs
+                    .iter()
+                    .find(|(id, _)| *id == game.id)
+                    .is_some_and(|(_, paths)| paths.iter().any(|path| path.is_file()))
+            {
+                backend.cover(game);
+            }
+        }
+        self.storage_editor = Some(storage::StorageEditor::new(
+            galgame_core::db::CONFIG.lock().settings.storage.clone(),
+        ));
+        self.backend = Some(backend);
+        self.load_plugin_state();
+    }
+
+    pub fn connect_tray(&mut self, client: plico_desktop::desktop::DesktopClient) {
+        self.tray = Some(client);
+    }
+
+    fn load_plugin_state(&mut self) {
+        if self.backend.is_some() {
+            let config = galgame_core::db::CONFIG.lock();
+            let p = &config.plugin_metadatas;
+            self.plugin_enabled = [
+                p.execute.enabled,
+                p.auto_upload.enabled,
+                p.game_wrapper.enabled,
+                p.locale_emulator.enabled,
+                p.translator.enabled,
+                p.voice_speedup.enabled,
+                p.voice_zerointerrupt.enabled,
+                p.wine.enabled,
+            ];
+        }
+    }
+
+    fn refresh_catalog(&mut self) {
+        let Some(backend) = &self.backend else { return };
+        match backend.catalog() {
+            Ok(mut next) => {
+                let mut prior: std::collections::HashMap<_, _> = self
+                    .catalog
+                    .games
+                    .drain(..)
+                    .map(|game| (game.id, game))
+                    .collect();
+                for game in &mut next.games {
+                    if let Some(old) = prior.remove(&game.id)
+                        && game.image_url == old.image_url
+                    {
+                        game.cover = old.cover;
+                    } else {
+                        backend.cover(game);
+                    }
+                }
+                if self.catalog.settings.appearance.theme != next.settings.appearance.theme {
+                    self.dark = next.settings.appearance.theme != "light";
+                }
+                if self.catalog.settings.appearance.language != next.settings.appearance.language {
+                    self.chinese = !next.settings.appearance.language.starts_with("en");
+                }
+                self.catalog = next;
+                self.load_plugin_state();
+            },
+            Err(error) => self.status = Some(error.to_string()),
         }
     }
 }
@@ -108,7 +208,26 @@ impl HostView for Manager {
         }
     }
 
+    fn take_effect(&mut self) -> Option<plico_platform::effect::EffectRequest> {
+        self.file_effects.pop()
+    }
+
+    fn complete_effect(&mut self, completion: plico_platform::effect::EffectCompletion) -> bool {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|(id, _)| *id == completion.id)
+        {
+            let (_, picker) = self.picker.take().expect("matching file picker");
+            return self.apply_picker(picker, completion.result);
+        }
+        false
+    }
+
     fn set_wake_callback(&mut self, wake: WakeCallback) {
+        if let Some(backend) = &self.backend {
+            backend.register_wake(wake.clone());
+        }
         let Some(tx) = self.cover_tx.take() else {
             return;
         };
@@ -129,12 +248,53 @@ impl HostView for Manager {
     }
 
     fn poll_updates(&mut self) -> bool {
+        if let Some(tray) = &self.tray {
+            while let Some(event) = tray.try_recv() {
+                if let plico_desktop::desktop::DesktopEvent::Menu { id, .. } = event
+                    && id == "upload"
+                    && let Some(backend) = &self.backend
+                {
+                    backend.sync_config(true);
+                }
+            }
+        }
         let mut changed = false;
         for CoverUpdate(id, asset) in self.cover_updates.try_iter() {
             if let Some(game) = self.catalog.games.iter_mut().find(|game| game.id == id) {
                 game.cover = Some(asset);
                 changed = true;
             }
+        }
+        let messages: Vec<_> = self
+            .backend
+            .as_ref()
+            .map(|backend| backend.messages().collect())
+            .unwrap_or_default();
+        for message in messages {
+            match message {
+                Message::CatalogChanged => self.refresh_catalog(),
+                Message::GameState(id) => {
+                    self.pending_launch.remove(&id);
+                },
+                Message::Status(text) => self.status = Some(text),
+                Message::Steam(games) => self.steam_games = Some(games),
+                Message::Cover(id, url, asset) => {
+                    if let Some(game) = self
+                        .catalog
+                        .games
+                        .iter_mut()
+                        .find(|game| game.id == id && game.image_url.as_deref() == Some(&url))
+                    {
+                        game.cover = Some(asset);
+                    }
+                },
+                Message::Archives { id, local, remote } => {
+                    if matches!(self.dialog, dialogs::Dialog::Saves(current) if current == id) {
+                        self.archives = Some((id, local, remote));
+                    }
+                },
+            }
+            changed = true;
         }
         changed
     }
@@ -151,13 +311,25 @@ impl HostView for Manager {
             {
                 self.sidebar(cx, compact);
             };
-            column(cx).width(0.).grow(1.).height_percent(100.).min_width(0.).clip(true)
-                + |cx| match self.page {
-                    Page::Games => self.games(cx),
-                    Page::Plugins => self.plugins(cx),
-                    Page::Statistics => self.statistics(cx),
-                    Page::Settings => self.settings(cx),
-                };
+            column(cx).width(0.).grow(1.).height_percent(100.).min_width(0.).clip(true) + |cx| {
+                column(cx).width_percent(100.).height(0.).grow(1.).min_height(0.).clip(true)
+                    + |cx| match self.page {
+                        Page::Games => self.games(cx),
+                        Page::Plugins => self.plugins(cx),
+                        Page::Statistics => self.statistics(cx),
+                        Page::Settings => self.settings(cx),
+                    };
+                if let Some(status) = self.status.clone() {
+                    row(cx).width_percent(100.).height(32.).padding_x(12.).gap(8.).align(Align::Center)
+                        .background(Color::Panel).border_top(1., Color::Border) + |cx|
+                    {
+                        text(cx, status).width(0.).grow(1.).font_size(12).ellipsis(true);
+                        if button(cx).text(tr(self.chinese, "关闭", "Dismiss")).clicked() {
+                            self.status = None;
+                        }
+                    };
+                }
+            };
         };
         self.show_dialog(cx);
     }

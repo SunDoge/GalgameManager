@@ -6,6 +6,16 @@ impl Manager {
     #[rustfmt::skip]
     pub(super) fn plugins(&mut self, cx: &mut UiContext) {
         let zh = self.chinese;
+        let plugin_ids = [
+            "execute",
+            "autoUpload",
+            "gameWrapper",
+            "localeEmulator",
+            "translator",
+            "voiceSpeedup",
+            "voiceZerointerrupt",
+            "wine",
+        ];
         let plugins = [
             (
                 "执行外部命令",
@@ -65,17 +75,21 @@ impl Manager {
                     cx.keyed(index as u64, |cx| {
                         let name = tr(zh, name_zh, name_en);
                         let expanded = self.expanded_plugin == Some(index);
-                        column(cx).width_percent(100.).padding(12.).gap(10.).radius(8.)
-                            .border(1., Color::Border) + |cx|
+                        column(cx).width_percent(100.).padding(12.).gap(10.).radius(8.).border(1., Color::Border)
+                        + |cx|
                         {
                             row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
                                 column(cx).width(0.).grow(1.).gap(3.) + |cx| {
                                     text(cx, name).font_size(15).weight(700);
-                                    text(cx, tr(zh, description_zh, description_en)).font_size(12).color(Color::Muted).ellipsis(true);
+                                    text(cx, tr(zh, description_zh, description_en)).font_size(12).color(Color::Muted)
+                                        .ellipsis(true);
                                 };
-                                switch(cx, tr(zh, "启用", "Enabled"), &mut self.plugin_enabled[index]).response();
-                                if button(cx).aria_label(name).width(30.).height(30.).padding(0.)
-                                    .children(|cx| {
+                                if switch(cx, tr(zh, "启用", "Enabled"), &mut self.plugin_enabled[index]).response()
+                                    .changed() {
+                                    self
+                                        .field("pluginMetadatas", plugin_ids[index], "enabled", serde_json::json!(self.plugin_enabled[index]));
+                                }
+                                if button(cx).aria_label(name).width(30.).height(30.).padding(0.).children(|cx| {
                                     icon(cx, &icons::CHEVRON_DOWN).size(15., 15.);
                                 }).response.clicked()
                                 {
@@ -85,7 +99,17 @@ impl Manager {
                             };
                             if expanded {
                                 text(cx, tr(zh, "全局设置", "Global settings")).font_size(13).weight(650);
-                                text(cx, tr(zh, "当前开关仅用于界面预览", "The switch is available for UI preview")).font_size(12).color(Color::Muted);
+                                if self.backend.is_some() {
+                                    let config = serde_json::to_value(&galgame_core::db::CONFIG.lock().plugin_metadatas)
+                                        .unwrap_or_default();
+                                    let mut auto = config[plugin_ids[index]]["autoAdd"].as_bool().unwrap_or(false);
+                                    if setting_toggle(cx, tr(zh, "为新增游戏启用", "Enable for new games"), &mut auto) {
+                                        self
+                                            .field("pluginMetadatas", plugin_ids[index], "autoAdd", serde_json::json!(auto));
+                                    }
+                                    text(cx, tr(zh, "单游戏配置在编辑游戏中修改", "Edit individual plugin configurations in the game editor"))
+                                        .font_size(12).color(Color::Muted);
+                                }
                             }
                         };
                     });
@@ -109,26 +133,36 @@ impl Manager {
                         + |cx|
                         {
                             text(cx, tr(zh, "存储", "Storage")).font_size(16).weight(700);
-                            let provider = &mut self.catalog.settings.storage.provider;
-                            let mut selected = provider.selection();
-                            let labels = if zh {
-                                ["未设置", "本地", "WebDAV", "S3"]
-                            } else {
-                                ["None", "Local", "WebDAV", "S3"]
-                            };
-                            if segmented(cx, &mut selected, &labels) {
-                                *provider =
-                                    catalog::StorageProvider::from_selection(selected);
+                            self.storage_editor(cx);
+                            if setting_toggle(cx, tr(zh, "每日配置快照", "Daily configuration snapshots"),
+                                &mut self.catalog.settings.config_daily_backup) {
+                                self.setting(
+                                    "configDailyBackup",
+                                    serde_json::json!(
+                                        self.catalog.settings.config_daily_backup
+                                    ),
+                                );
                             }
-                            setting_toggle(cx, tr(zh, "每日配置快照", "Daily configuration snapshots"),
-                                &mut self.catalog.settings.config_daily_backup);
                         };
                         column(cx).width_percent(100.).padding(16.).gap(12.).background(Color::Panel).radius(8.)
                         + |cx|
                         {
                             text(cx, tr(zh, "更新", "Updates")).font_size(16).weight(700);
-                            setting_toggle(cx, tr(zh, "启动时检查更新", "Check for updates on startup"),
-                                &mut self.catalog.settings.auto_check_update);
+                            if setting_toggle(cx, tr(zh, "启动时检查更新", "Check for updates on startup"),
+                                &mut self.catalog.settings.auto_check_update) {
+                                self.setting(
+                                    "autoCheckUpdate",
+                                    serde_json::json!(
+                                        self.catalog.settings.auto_check_update
+                                    ),
+                                );
+                            }
+                            if button(cx).text(tr(zh, "检查更新", "Check for updates"))
+                                .disabled(self.backend.is_none()).clicked()
+                                && let Some(backend) = &self.backend
+                            {
+                                backend.check_update();
+                            }
                         };
                     },
                     1 => {
@@ -136,11 +170,28 @@ impl Manager {
                         + |cx|
                         {
                             text(cx, tr(zh, "游戏启动", "Game launch")).font_size(16).weight(700);
-                            let launch = &mut self.catalog.settings.launch;
-                            setting_toggle(cx, tr(zh, "精确计时", "Precise playtime tracking"),
-                                &mut launch.precision_mode);
-                            setting_toggle(cx, tr(zh, "每日游玩统计", "Daily playtime statistics"),
-                                &mut launch.daily_stat);
+                            if setting_toggle(cx, tr(zh, "精确计时", "Precise playtime tracking"),
+                                &mut self.catalog.settings.launch.precision_mode) {
+                                self.field(
+                                    "settings",
+                                    "launch",
+                                    "precisionMode",
+                                    serde_json::json!(
+                                        self.catalog.settings.launch.precision_mode
+                                    ),
+                                );
+                            }
+                            if setting_toggle(cx, tr(zh, "每日游玩统计", "Daily playtime statistics"),
+                                &mut self.catalog.settings.launch.daily_stat) {
+                                self.field(
+                                    "settings",
+                                    "launch",
+                                    "dailyStat",
+                                    serde_json::json!(
+                                        self.catalog.settings.launch.daily_stat
+                                    ),
+                                );
+                            }
                         };
                     },
                     2 => {
@@ -148,6 +199,11 @@ impl Manager {
                         + |cx|
                         {
                             text(cx, tr(zh, "设备与路径变量", "Devices and path variables")).font_size(16).weight(700);
+                            if self.backend.is_some()
+                                && button(cx).text(tr(zh, "编辑当前设备", "Edit current device")).clicked()
+                            {
+                                self.open_device();
+                            }
                             if self.catalog.devices.is_empty() {
                                 text(cx, tr(zh, "没有配置设备", "No devices configured")).font_size(13)
                                     .color(Color::Muted);
@@ -177,15 +233,51 @@ impl Manager {
                                 if zh { ["浅色", "深色"] } else { ["Light", "Dark"] };
                             if segmented(cx, &mut theme, &modes) {
                                 self.dark = theme == 1;
+                                self.field(
+                                    "settings",
+                                    "appearance",
+                                    "theme",
+                                    serde_json::json!(if self.dark {
+                                        "dark"
+                                    } else {
+                                        "light"
+                                    }),
+                                );
                             }
                             let mut locale = usize::from(!zh);
                             if segmented(cx, &mut locale, &["简体中文", "English"]) {
                                 self.chinese = locale == 0;
+                                self.field(
+                                    "settings",
+                                    "appearance",
+                                    "language",
+                                    serde_json::json!(if self.chinese {
+                                        "zh-CN"
+                                    } else {
+                                        "en-US"
+                                    }),
+                                );
                             }
                         };
                     },
                 };
         };
+    }
+
+    fn setting(&mut self, name: &str, value: serde_json::Value) {
+        if let Some(backend) = &self.backend
+            && let Err(error) = backend.patch(serde_json::json!({"settings": {name: value}}))
+        {
+            self.status = Some(error.to_string());
+        }
+    }
+
+    fn field(&mut self, section: &str, key: &str, field: &str, value: serde_json::Value) {
+        if let Some(backend) = &self.backend
+            && let Err(error) = backend.update_config_field(section, key, field, value)
+        {
+            self.status = Some(error.to_string());
+        }
     }
 
     #[component]
@@ -349,6 +441,6 @@ fn arrow(cx: &mut UiContext, icon_asset: &SvgAsset, label: &str) -> bool {
 }
 
 #[component]
-fn setting_toggle(cx: &mut UiContext, label: &str, enabled: &mut bool) {
-    switch(cx, label, enabled).response();
+fn setting_toggle(cx: &mut UiContext, label: &str, enabled: &mut bool) -> bool {
+    switch(cx, label, enabled).response().changed()
 }

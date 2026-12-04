@@ -236,6 +236,14 @@ pub(super) enum ButtonTone {
     Danger,
 }
 
+fn compact_button_style(style: &mut Style) {
+    style.height(CONTROL_H).padding_y(0.);
+}
+
+fn icon_label_style(style: &mut Style, color: Color) {
+    style.font_size(12).color(color);
+}
+
 #[component]
 pub(super) fn icon_text_button(
     cx: &mut UiContext,
@@ -249,33 +257,33 @@ pub(super) fn icon_text_button(
         ButtonTone::Primary => Color::OnAccent,
         ButtonTone::Danger => Color::Danger,
     };
-    let btn = button(cx)
+    button(cx)
         .aria_label(label)
-        .height(CONTROL_H)
-        .padding_y(0.)
-        .disabled(disabled);
-    let btn = match tone {
-        ButtonTone::Default => btn,
-        ButtonTone::Primary => btn.primary(),
-        ButtonTone::Danger => btn.color(Color::Danger),
-    };
-    btn.children(|cx| {
-        row(cx).height_percent(100.).align(Align::Center).gap(6.)
-            + |cx| {
-                icon(cx, asset).size(14., 14.).color(fg);
-                text(cx, label).font_size(12).color(fg).no_wrap();
-            };
-    })
-    .response
-    .clicked()
+        .style(compact_button_style)
+        .disabled(disabled)
+        .when(matches!(tone, ButtonTone::Primary), |button| {
+            button.primary()
+        })
+        .when(matches!(tone, ButtonTone::Danger), |button| {
+            button.color(fg)
+        })
+        .children(|cx| {
+            row(cx).height_percent(100.).align(Align::Center).gap(6.)
+                + |cx| {
+                    icon(cx, asset).size(14., 14.).color(fg);
+                    text(cx, label)
+                        .style(|style| icon_label_style(style, fg))
+                        .no_wrap();
+                };
+        })
+        .clicked()
 }
 
 #[component]
 pub(super) fn plain_button(cx: &mut UiContext, label: &str, disabled: bool) -> bool {
     button(cx)
         .text(label)
-        .height(CONTROL_H)
-        .padding_y(0.)
+        .style(compact_button_style)
         .disabled(disabled)
         .clicked()
 }
@@ -290,68 +298,49 @@ pub(super) fn icon_segmented(
     compact: bool,
 ) -> bool {
     let track_bg = Color::Literal(if dark { 0x111827 } else { 0xe5e7eb });
-    segmented_base(cx, selected, options.len())
-        .track(|t| t.height(CONTROL_H).padding(2.).gap(2.).radius(8.).background(track_bg))
-        .children(|cx, segments| {
-            for (index, &(asset, label)) in options.iter().enumerate() {
-                let active = segments.selected() == index;
-                cx.keyed(index as u64, |cx| {
-                    tooltip(cx, label).children(|cx| {
-                        segments
-                            .segment(cx, index, label)
-                            .style(|btn| btn.height_percent(100.).radius(6.))
-                            .children(|cx| {
-                                let hovered = cx.hovered();
-                                let bg = if active {
-                                    Color::Literal(if dark { 0x4b5563 } else { 0xffffff })
-                                } else if hovered {
-                                    Color::Literal(if dark { 0x374151 } else { 0xd1d5db })
-                                } else {
-                                    Color::Surface
-                                };
-                                let bg_alpha = if active {
-                                    1.
-                                } else if hovered {
-                                    0.5
-                                } else {
-                                    0.
-                                };
-                                let fg = if active {
-                                    Color::Literal(if dark { 0x93c5fd } else { 0x2563eb })
-                                } else if hovered {
-                                    Color::Foreground
-                                } else {
-                                    Color::Muted
-                                };
-                                let item = row(cx)
-                                    .height_percent(100.)
-                                    .padding_x(if compact { 8. } else { 10. })
-                                    .radius(6.)
-                                    .gap(5.)
-                                    .align(Align::Center)
-                                    .background(bg)
-                                    .background_alpha(bg_alpha)
-                                    .transition(140);
-                                let item = if active {
-                                    item.elevation(plico::Elevation::SUBTLE)
-                                } else {
-                                    item
-                                };
-                                item + |cx| {
-                                    icon(cx, asset).size(14., 14.).color(fg);
-                                    if !compact {
-                                        text(cx, label)
-                                            .font_size(12)
-                                            .weight(550)
-                                            .color(fg)
-                                            .no_wrap();
-                                    }
-                                };
-                            });
+    segmented_base(cx, selected, options.len()).track(|t| {
+        t.height(CONTROL_H).padding(2.).gap(2.).radius(8.).background(track_bg)
+    }).children(|cx, segments| {
+        for (index, &(asset, label)) in options.iter().enumerate() {
+            let active = segments.selected() == index;
+            cx.keyed(index as u64, |cx| {
+                tooltip(cx, label).children(|cx| {
+                    segments.segment(cx, index, label).style(|btn| btn.height_percent(100.).radius(6.))
+                        .children(|cx| {
+                        let hovered = cx.hovered();
+                        let bg = if active {
+                            Color::Literal(if dark { 0x4b5563 } else { 0xffffff })
+                        } else if hovered {
+                            Color::Literal(if dark { 0x374151 } else { 0xd1d5db })
+                        } else {
+                            Color::Surface
+                        };
+                        let bg_alpha = if active {
+                            1.
+                        } else if hovered { 0.5 } else { 0. };
+                        let fg = if active {
+                            Color::Literal(if dark { 0x93c5fd } else { 0x2563eb })
+                        } else if hovered { Color::Foreground } else { Color::Muted };
+                        row(cx).style(|style| {
+                            style.height_percent(100.).padding_x(if compact { 8. } else { 10. }).radius(6.)
+                                .gap(5.).align(Align::Center).background(bg).background_alpha(bg_alpha)
+                                .transition(140);
+                            if active {
+                                style.elevation(plico::Elevation::SUBTLE);
+                            }
+                        }) + |cx|
+                        {
+                            icon(cx, asset).size(14., 14.).color(fg);
+                            if !compact {
+                                text(cx, label).style(|style| icon_label_style(style, fg)).weight(550)
+                                    .no_wrap();
+                            }
+                        };
                     });
                 });
-            }
-        })
+            });
+        }
+    })
 }
 
 impl HostView for Manager {

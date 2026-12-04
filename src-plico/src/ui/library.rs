@@ -394,16 +394,14 @@ fn card_action_button(
     color: Color,
     dark: bool,
 ) -> bool {
+    let hover_bg = Color::Literal(if dark { 0x334155 } else { 0xf1f5f9 });
     tooltip(cx, label)
         .children(|cx| {
-            button_base(cx, label)
-                .width(38.)
-                .height(38.)
-                .radius(8.)
+            let action = button_base(cx, label).width(38.).height(38.).radius(8.);
+            let hovered = action.is_hovered();
+            action
                 .children(|cx| {
-                    let hovered = cx.hovered();
-                    let hover_bg = Color::Literal(if dark { 0x334155 } else { 0xf1f5f9 });
-                    let icon_scale = if hovered { 1.12 } else { 1. };
+                    // Scale the face independently of the fixed button hit box.
                     row(cx)
                         .width_percent(100.)
                         .height_percent(100.)
@@ -411,14 +409,13 @@ fn card_action_button(
                         .align(Align::Center)
                         .justify(Justify::Center)
                         .background(hover_bg)
-                        .background_alpha(if hovered { 1. } else { 0. })
-                        .scale(icon_scale, icon_scale)
+                        .background_alpha(0.)
+                        .when(hovered, |face| face.background_alpha(1.).scale(1.12, 1.12))
                         .transition(150)
                         + |cx| {
                             icon(cx, asset).size(20., 20.).color(color);
                         };
                 })
-                .response
                 .clicked()
         })
         .inner
@@ -428,43 +425,22 @@ fn card_action_button(
 #[rustfmt::skip]
 fn add_card(cx: &mut UiContext, chinese: bool, dark: bool, width: f32) -> bool {
     let label = tr(chinese, "点击添加游戏", "Add a game");
-    button_base(cx, label)
-        .width(width)
-        .height(CARD_HEIGHT)
-        .radius(12.)
-        .children(|cx| {
-            let hovered = cx.hovered();
-            let bg = Color::Literal(if dark { 0x1e293b } else { 0xf8fafc });
-            let border_color = if hovered {
-                Color::Accent
-            } else {
-                Color::Literal(if dark { 0x475569 } else { 0xd1d5db })
-            };
-            column(cx)
-                .width_percent(100.)
-                .height_percent(100.)
-                .radius(12.)
-                .border(2., border_color)
-                .background(bg)
-                .background_alpha(if hovered { 0.7 } else { 0. })
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .gap(12.)
-                .transition(180)
-                + |cx| {
-                    let plus_scale = if hovered { 1.08 } else { 1. };
-                    column(cx).scale(plus_scale, plus_scale).transition(200) + |cx| {
-                        icon(cx, &icons::CIRCLE_PLUS)
-                            .size(56., 56.)
-                            .color(if hovered { Color::Accent } else { Color::Muted });
-                    };
-                    text(cx, label)
-                        .font_size(14)
-                        .color(if hovered { Color::Foreground } else { Color::Muted });
-                };
-        })
-        .response
-        .clicked()
+    let bg = Color::Literal(if dark { 0x1e293b } else { 0xf8fafc });
+    let border = Color::Literal(if dark { 0x475569 } else { 0xd1d5db });
+    let card = button_base(cx, label).style(|style| {
+        style.width(width).height(CARD_HEIGHT).radius(12.).border(2., border).background(bg).background_alpha(0.)
+            .align(Align::Center).justify(Justify::Center).gap(12.).transition(180);
+    });
+    let hovered = card.is_hovered();
+    card.when(hovered, |card| {
+        card.border(2., Color::Accent).background_alpha(0.7)
+    }).children(|cx| {
+        let plus_scale = if hovered { 1.08 } else { 1. };
+        column(cx).scale(plus_scale, plus_scale).transition(200) + |cx| {
+            icon(cx, &icons::CIRCLE_PLUS).size(56., 56.).color(if hovered { Color::Accent } else { Color::Muted });
+        };
+        text(cx, label).font_size(14).color(if hovered { Color::Foreground } else { Color::Muted });
+    }).clicked()
 }
 
 fn format_relative_time(iso: Option<&str>, chinese: bool) -> String {

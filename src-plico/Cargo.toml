@@ -16,9 +16,9 @@ home = "0.5"
 machine-uid = "0.6"
 indexmap = { version = "2", features = ["serde"] }
 easy_strfmt = { path = "../src-tauri/easy_strfmt", features = ["indexmap"] }
-plico = { git = "https://github.com/SunDoge/plico", rev = "9a670c1a7053972d2bbca021a1e0b14921bb5418" }
-plico-platform = { git = "https://github.com/SunDoge/plico", rev = "9a670c1a7053972d2bbca021a1e0b14921bb5418" }
-plico-desktop = { git = "https://github.com/SunDoge/plico", rev = "9a670c1a7053972d2bbca021a1e0b14921bb5418", features = ["desktop-integration"] }
+plico = { git = "https://github.com/SunDoge/plico", rev = "9fce0704506977201d55024d740b9a783131f596" }
+plico-platform = { git = "https://github.com/SunDoge/plico", rev = "9fce0704506977201d55024d740b9a783131f596" }
+plico-desktop = { git = "https://github.com/SunDoge/plico", rev = "9fce0704506977201d55024d740b9a783131f596", features = ["desktop-integration"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 snafu = "0.9"

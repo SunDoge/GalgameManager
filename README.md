@@ -26,6 +26,10 @@
   ```
   如果遇到白屏，可以尝试设置环境变量 WEBKIT_DISABLE_COMPOSITING_MODE=1
 
+## Plico 桌面预览
+
+原生 Plico 界面的试用方法见 [Plico 桌面预览](./src-plico/README.md)。
+
 ## Screenshots
 
 ![主界面](./assets/main.png)

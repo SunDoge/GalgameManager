@@ -1,0 +1,19 @@
+[package]
+name = "galgamemanager-plico"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+chrono = "0.4"
+home = "0.5"
+machine-uid = "0.6"
+indexmap = { version = "2", features = ["serde"] }
+easy_strfmt = { path = "../src-tauri/easy_strfmt", features = ["indexmap"] }
+plico = { git = "https://github.com/SunDoge/plico", rev = "9a670c1a7053972d2bbca021a1e0b14921bb5418" }
+plico-desktop = { git = "https://github.com/SunDoge/plico", rev = "9a670c1a7053972d2bbca021a1e0b14921bb5418" }
+serde = { version = "1", features = ["derive"] }
+snafu = "0.9"
+toml = "1"
+usage-rs = "7"

@@ -9,6 +9,7 @@ publish = false
 galgame-core = { package = "GalgameManager", path = "../src-tauri", default-features = false }
 serde_json = "1"
 tempfile = "3"
+tokio = { version = "1", features = ["macros", "sync", "time"] }
 usage-rs = "7"
 chrono = "0.4"
 home = "0.5"

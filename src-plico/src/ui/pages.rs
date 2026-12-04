@@ -107,6 +107,16 @@ impl Manager {
                                         self
                                             .field("pluginMetadatas", plugin_ids[index], "autoAdd", serde_json::json!(auto));
                                     }
+                                    if button(cx).text(tr(zh, "编辑默认参数", "Edit default settings")).clicked() {
+                                        let plugin = plugin_ids[index];
+                                        self.dialog = dialogs::Dialog::PluginDefaults {
+                                            plugin,
+                                            title: name,
+                                            json: serde_json::to_string_pretty(&config[plugin]["configDefaults"])
+                                                .unwrap_or_default(),
+                                        };
+                                        self.modal.open();
+                                    }
                                     text(cx, tr(zh, "单游戏配置在编辑游戏中修改", "Edit individual plugin configurations in the game editor"))
                                         .font_size(12).color(Color::Muted);
                                 }
@@ -134,6 +144,7 @@ impl Manager {
                         {
                             text(cx, tr(zh, "存储", "Storage")).font_size(16).weight(700);
                             self.storage_editor(cx);
+                            self.sync_options(cx);
                             if setting_toggle(cx, tr(zh, "每日配置快照", "Daily configuration snapshots"),
                                 &mut self.catalog.settings.config_daily_backup) {
                                 self.setting(
@@ -170,6 +181,7 @@ impl Manager {
                         + |cx|
                         {
                             text(cx, tr(zh, "游戏启动", "Game launch")).font_size(16).weight(700);
+                            self.game_options(cx);
                             if setting_toggle(cx, tr(zh, "精确计时", "Precise playtime tracking"),
                                 &mut self.catalog.settings.launch.precision_mode) {
                                 self.field(
@@ -264,7 +276,7 @@ impl Manager {
         };
     }
 
-    fn setting(&mut self, name: &str, value: serde_json::Value) {
+    pub(super) fn setting(&mut self, name: &str, value: serde_json::Value) {
         if let Some(backend) = &self.backend
             && let Err(error) = backend.patch(serde_json::json!({"settings": {name: value}}))
         {
@@ -272,7 +284,13 @@ impl Manager {
         }
     }
 
-    fn field(&mut self, section: &str, key: &str, field: &str, value: serde_json::Value) {
+    pub(super) fn field(
+        &mut self,
+        section: &str,
+        key: &str,
+        field: &str,
+        value: serde_json::Value,
+    ) {
         if let Some(backend) = &self.backend
             && let Err(error) = backend.update_config_field(section, key, field, value)
         {
@@ -313,6 +331,7 @@ impl Manager {
             }
         }
         totals.sort_by_key(|(_, total)| std::cmp::Reverse(*total));
+        let mut edit_game = None;
         let maximum = daily.iter().copied().max().unwrap_or(0).max(3600);
         let total: u64 = daily.iter().sum();
         column(cx).width_percent(100.).height_percent(100.).padding(16.).gap(14.) + |cx| {
@@ -355,7 +374,30 @@ impl Manager {
             column(cx).width_percent(100.).height(182.).radius(8.).padding(14.).gap(8.)
                 .background(chart_background(self.dark)).border(1., Color::Border) + |cx|
             {
-                text(cx, tr(zh, "分游戏时长", "Time by game")).font_size(13).weight(700);
+                row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+                    text(cx, tr(zh, "分游戏时长", "Time by game")).width(0.).grow(1.).font_size(13).weight(700);
+                    if self.backend.is_some() && !self.catalog.games.is_empty() {
+                        let choices: Vec<_> = self.catalog.games.iter().map(|game| {
+                            SelectOption::new(u64::from(game.id), Some(game.id), &game.name)
+                        }).collect();
+                        let label = tr(zh, "选择游戏", "Choose a game");
+                        select(
+                            cx,
+                            &mut self.stat_game_picker,
+                            label,
+                            &mut self.stat_game,
+                            &choices,
+                        ).width(152.).max_height(220.).placeholder(label).response();
+                        let selected = self.stat_game.filter(|selected| {
+                            self.catalog.games.iter().any(|g| g.id == *selected)
+                        });
+                        if button(cx).text(tr(zh, "编辑记录", "Edit entries")).disabled(selected.is_none())
+                            .clicked()
+                        {
+                            edit_game = selected;
+                        }
+                    }
+                };
                 let longest = totals.first().map_or(1, |(_, total)| *total);
                 scroll(cx).width_percent(100.).grow(1.).gap(6.) + |cx| {
                     if totals.is_empty() {
@@ -379,6 +421,9 @@ impl Manager {
                 };
             };
         };
+        if let Some(id) = edit_game {
+            self.open_daily_stats(id, date);
+        }
     }
 }
 

@@ -101,10 +101,18 @@ impl Manager {
         if self.catalog.settings.storage.provider.selection() != 0 {
             row(cx).width_percent(100.).gap(6.).align(Align::Center) + |cx| {
                 if button(cx).text(tr(zh, "上传配置", "Upload configuration")).clicked() {
-                    backend.sync_config(true);
+                    backend.sync_config(true, true);
                 }
                 if button(cx).text(tr(zh, "拉取配置", "Pull configuration")).clicked() {
-                    backend.sync_config(false);
+                    backend.sync_config(false, true);
+                }
+                if button(cx).text(tr(zh, "强制上传", "Force upload")).clicked() {
+                    self.dialog = dialogs::Dialog::ForceSync { upload: true };
+                    self.modal.open();
+                }
+                if button(cx).text(tr(zh, "强制拉取", "Force pull")).clicked() {
+                    self.dialog = dialogs::Dialog::ForceSync { upload: false };
+                    self.modal.open();
                 }
             };
         }

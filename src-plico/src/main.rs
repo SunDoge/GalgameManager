@@ -1,5 +1,6 @@
 mod backend;
 mod catalog;
+mod config_sync;
 mod demo;
 mod icons;
 mod ui;

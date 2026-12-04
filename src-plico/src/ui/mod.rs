@@ -1,6 +1,7 @@
 mod dialogs;
 mod library;
 mod pages;
+mod settings_options;
 mod storage;
 
 use crate::{
@@ -32,6 +33,8 @@ pub struct Manager {
     settings_tab: usize,
     stat_range: usize,
     stat_date: Option<chrono::NaiveDate>,
+    stat_game: Option<u32>,
+    stat_game_picker: PopoverState,
     plugin_enabled: [bool; 8],
     expanded_plugin: Option<usize>,
     dialog: dialogs::Dialog,
@@ -53,6 +56,7 @@ pub struct Manager {
     storage_editor: Option<storage::StorageEditor>,
     file_effects: plico_platform::effect::EffectQueue,
     picker: Option<(plico_platform::effect::EffectId, dialogs::Picker)>,
+    cover_request: u64,
     pending_launch: std::collections::HashSet<u32>,
 }
 
@@ -80,6 +84,8 @@ impl Manager {
             settings_tab: 0,
             stat_range: 1,
             stat_date,
+            stat_game: None,
+            stat_game_picker: PopoverState::default(),
             plugin_enabled: [true; 8],
             expanded_plugin: None,
             dialog: Default::default(),
@@ -97,6 +103,7 @@ impl Manager {
             storage_editor: None,
             file_effects: Default::default(),
             picker: None,
+            cover_request: 0,
             pending_launch: Default::default(),
         }
     }
@@ -254,7 +261,7 @@ impl HostView for Manager {
                     && id == "upload"
                     && let Some(backend) = &self.backend
                 {
-                    backend.sync_config(true);
+                    backend.sync_config(true, true);
                 }
             }
         }
@@ -273,6 +280,10 @@ impl HostView for Manager {
         for message in messages {
             match message {
                 Message::CatalogChanged => self.refresh_catalog(),
+                Message::RemoteConfigApplied => {
+                    let storage = galgame_core::db::CONFIG.lock().settings.storage.clone();
+                    self.storage_editor = Some(storage::StorageEditor::new(storage));
+                },
                 Message::GameState(id) => {
                     self.pending_launch.remove(&id);
                 },
@@ -288,6 +299,7 @@ impl HostView for Manager {
                         game.cover = Some(asset);
                     }
                 },
+                Message::CoverSearch(request, result) => self.apply_cover_search(request, result),
                 Message::Archives { id, local, remote } => {
                     if matches!(self.dialog, dialogs::Dialog::Saves(current) if current == id) {
                         self.archives = Some((id, local, remote));

@@ -13,7 +13,9 @@ cargo run --locked --manifest-path src-plico/Cargo.toml -- --config /path/to/con
 
 正常模式下，Plico 默认把库、日志和缓存写到 `~/.config/GalgameManager-plico`。可以用 `--profile DIR` 分开多个库。新库可通过 `--config FILE` 导入现有 TOML。如果没有传入文件，首次启动会尝试复制原版配置。此后两个前端各自管理配置，导入的安装、存档和存储路径仍指向配置里的位置。
 
-Plico 可编辑游戏库，启动游戏并计时，管理本地和远端存档，设置存储和设备变量，以及使用 Windows Steam 导入。全局插件开关在插件页，单游戏插件参数目前用 JSON 编辑。上传、拉取配置可在设置中手动发起。
+Plico 可编辑游戏库，启动游戏并计时，管理本地和远端存档，设置存储和设备变量，以及使用 Windows Steam 导入。插件页可调整全局开关和新游戏的默认参数，单游戏插件配置用 JSON 编辑。游戏编辑器支持 VNDB 封面查询和修改累计时长，统计页可修改某天记录。
+
+配置了存储后，正常模式启动时会安全拉取配置，并按设置间隔安全上传。间隔为 0 可关闭自动上传。手动同步默认检查冲突，需要覆盖时再使用设置里的强制操作并确认。Demo 使用临时存储，只响应用户手动发起的配置同步。
 
 ## 验证
 
@@ -22,4 +24,4 @@ cargo test --locked --manifest-path src-plico/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --test native_backend
 ```
 
-后端用例只使用临时目录、短时测试进程和本地存储，覆盖插件 hook、计时、备份、上传、删除本地副本、下载、恢复、封面缓存和配置写回。
+后端用例只使用临时目录、短时测试进程和本地存储，覆盖插件 hook、计时、备份、上传、删除本地副本、下载、恢复、封面缓存、配置写回和每日时长编辑。它也验证了切换压缩格式后，旧备份仍可恢复。

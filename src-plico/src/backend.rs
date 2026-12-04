@@ -1,4 +1,7 @@
-use crate::catalog::{Catalog, Game};
+use crate::{
+    catalog::{Catalog, Game},
+    config_sync::ConfigSync,
+};
 use galgame_core::{
     archive::ArchiveInfo,
     bindings::{self, GameEdit},
@@ -18,11 +21,12 @@ pub struct Backend {
     pub host: Host,
     messages: mpsc::Receiver<Message>,
     inbox: Inbox,
+    config_sync: ConfigSync,
     _lock: fs::File,
 }
 
 #[derive(Clone)]
-struct Inbox {
+pub(crate) struct Inbox {
     tx: mpsc::Sender<Message>,
     wake: Arc<Mutex<Option<WakeCallback>>>,
     archive_busy: Arc<Mutex<std::collections::HashSet<u32>>>,
@@ -30,8 +34,10 @@ struct Inbox {
 
 pub enum Message {
     CatalogChanged,
+    RemoteConfigApplied,
     GameState(u32),
     Cover(u32, String, plico::ImageAsset),
+    CoverSearch(u64, std::result::Result<Option<String>, String>),
     Status(String),
     Steam(Vec<galgame_core::steam::SteamGameEntry>),
     Archives {
@@ -54,7 +60,7 @@ pub enum SaveAction {
 }
 
 impl Inbox {
-    fn send(&self, event: Message) {
+    pub(crate) fn send(&self, event: Message) {
         if self.tx.send(event).is_ok()
             && let Ok(wake) = self.wake.lock()
             && let Some(wake) = wake.as_ref()
@@ -102,6 +108,7 @@ impl Backend {
             cache: root.join("cache"),
         })
         .map_err(|_| Error::Cloned("Profile has already been set".into()))?;
+        let is_demo = demo.is_some();
         if let Some(demo) = demo {
             demo.store()?;
         }
@@ -113,9 +120,19 @@ impl Backend {
             archive_busy: Default::default(),
         };
         let events = inbox.clone();
+        let (schedule, updates) = ConfigSync::schedule();
+        let schedule_events = schedule.clone();
         let host = Host::new(root.join("data"), move |name, payload| {
             match name {
-                "config://updated" => events.send(Message::CatalogChanged),
+                "config://updated" => {
+                    ConfigSync::update_schedule(&schedule_events, &payload);
+                    events.send(Message::CatalogChanged);
+                },
+                "sync://failed" => {
+                    if let Some(error) = payload["message"].as_str().or_else(|| payload.as_str()) {
+                        events.send(Message::Status(error.to_owned()));
+                    }
+                },
                 "toast://show" => {
                     if let Some(message) = payload["message"].as_str() {
                         events.send(Message::Status(message.to_owned()));
@@ -131,9 +148,11 @@ impl Backend {
             Ok(())
         });
         let _ = ConfigSaver::init(&host);
+        let config_sync = ConfigSync::new(schedule, updates, host.clone(), inbox.clone(), is_demo);
         Ok(Self {
             host,
             messages,
+            config_sync,
             inbox,
             _lock: lock,
         })
@@ -178,7 +197,9 @@ impl Backend {
 
     pub fn patch(&self, value: Value) -> Result<()> {
         let patch: ConfigPatch = serde_json::from_value(value)?;
-        bindings::patch_config(self.host.clone(), patch)
+        bindings::patch_config(self.host.clone(), patch)?;
+        self.config_sync.refresh_schedule();
+        Ok(())
     }
 
     pub fn update_config_field(
@@ -209,57 +230,13 @@ impl Backend {
         });
     }
 
-    pub fn sync_config(&self, upload: bool) {
-        let host = self.host.clone();
-        let inbox = self.inbox.clone();
-        tasks::spawn(async move {
-            let message = if upload {
-                use galgame_core::sync::UploadConfigStatus;
-                bindings::upload_config(host, true)
-                    .await
-                    .map(|state| match state {
-                        UploadConfigStatus::Uploaded => "Configuration uploaded",
-                        UploadConfigStatus::LocalClean => "No local changes to upload",
-                        UploadConfigStatus::Conflict => {
-                            "Configuration conflict: remote has newer changes"
-                        },
-                    })
-            } else {
-                bindings::apply_remote_config(host, true)
-                    .await
-                    .map(|(config, conflict)| {
-                        if conflict {
-                            "Configuration conflict: local has newer changes"
-                        } else if config.is_some() {
-                            "Remote configuration applied"
-                        } else {
-                            "No remote changes to apply"
-                        }
-                    })
-            };
-            inbox.send(Message::Status(
-                message.map(str::to_owned).unwrap_or_else(|e| e.to_string()),
-            ));
-        });
+    pub fn sync_config(&self, upload: bool, safe: bool) {
+        self.config_sync.run(upload, safe);
     }
 
     pub fn check_update(&self) {
         let inbox = self.inbox.clone();
-        tasks::spawn(async move {
-            use galgame_core::update::UpdateStatus;
-            let message = match bindings::check_update().await {
-                Ok(UpdateStatus::UpToDate { current }) => {
-                    format!("GalgameManager {current} is up to date")
-                },
-                Ok(UpdateStatus::Available {
-                    latest_version,
-                    url,
-                    ..
-                }) => format!("GalgameManager {latest_version} is available · {url}"),
-                Err(error) => error.to_string(),
-            };
-            inbox.send(Message::Status(message));
-        });
+        tasks::spawn(async move { crate::config_sync::check_update(&inbox, false).await });
     }
 
     pub fn save_action(&self, id: u32, action: SaveAction) {
@@ -353,6 +330,7 @@ impl Backend {
         bindings::edit_game(
             &self.host,
             GameEdit {
+                playtime_minutes: None,
                 id: None,
                 name: game.name,
                 executable: Some(format!("steam://rungameid/{}", game.appid)),
@@ -378,6 +356,16 @@ impl Backend {
         });
     }
 
+    pub fn search_cover(&self, request: u64, name: String) {
+        let inbox = self.inbox.clone();
+        tasks::spawn(async move {
+            let result = galgame_core::http::search_vn_cover(&name)
+                .await
+                .map_err(|error| error.to_string());
+            inbox.send(Message::CoverSearch(request, result));
+        });
+    }
+
     pub fn cover(&self, game: &Game) {
         let Some(url) = game.image_url.clone() else {
             return;
@@ -398,6 +386,7 @@ impl Backend {
 
 impl Drop for Backend {
     fn drop(&mut self) {
+        self.config_sync.stop();
         let _ = galgame_core::exec::flush_running_playtime(&self.host);
         ConfigSaver::force_save_blocking("native_exit");
         galgame_core::host::flush_logs();

@@ -12,7 +12,9 @@ mod image;
 use std::{fs, path::PathBuf, sync::LazyLock as Lazy, time::Duration};
 
 use dead_url::is_url_dead;
-use image::{cached_hash_for_url, detect_mime, download_single_flight, hash_image, is_valid_hash};
+#[cfg(feature = "tauri-app")]
+use image::detect_mime;
+use image::{cached_hash_for_url, download_single_flight, hash_image, is_valid_hash};
 use log::debug;
 use reqwest::{Client, header};
 
@@ -22,6 +24,9 @@ pub static CACHE_DIR: Lazy<PathBuf> = Lazy::new(|| {
     // Degrade instead of panicking: with release `panic = "abort"` a missing
     // home dir would crash the whole app on first image access. The temp dir
     // is an acceptable fallback for a cache. Mirrors `db::CONFIG_DIR`.
+    if let Some(profile) = crate::host::profile() {
+        return profile.cache.clone();
+    }
     let dir = home::home_dir()
         .unwrap_or_else(|| {
             log::warn!("cannot find home dir; image cache falls back to the temp dir");
@@ -107,6 +112,7 @@ pub async fn prepare_image(path_or_url: &str, sha256: Option<&str>) -> Result<St
 /// Serves cached images from [`IMAGE_CACHE_DIR`] by hash.
 // Signature dictated by tauri's `register_uri_scheme_protocol` API.
 #[allow(clippy::needless_pass_by_value)]
+#[cfg(feature = "tauri-app")]
 pub(crate) fn image_protocol_handler(
     request: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {

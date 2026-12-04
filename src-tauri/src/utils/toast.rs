@@ -1,6 +1,6 @@
 // region: Backend toast helper
 
-use tauri::{AppHandle, Emitter as _};
+use crate::host::Host;
 
 /// Tauri event key for showing a toast from the backend.
 const EVENT_SHOW: &str = "toast://show";
@@ -42,7 +42,7 @@ struct ToastPayload {
 ///
 /// The frontend must listen for the `EVENT_SHOW` event and display
 /// the toast using its own UI library (solid-toast).
-pub fn emit_toast(app: &AppHandle, variant: ToastVariant, message: impl Into<String>) {
+pub fn emit_toast(app: &Host, variant: ToastVariant, message: impl Into<String>) {
     let payload = ToastPayload {
         variant: variant.as_str(),
         message: message.into(),
@@ -56,11 +56,7 @@ pub fn emit_toast(app: &AppHandle, variant: ToastVariant, message: impl Into<Str
 /// Emit a loading toast with a stable ID that can later be dismissed.
 ///
 /// Returns the `toast_id` so the caller can pass it to [`dismiss_toast`].
-pub fn emit_loading_toast(
-    app: &AppHandle,
-    message: impl Into<String>,
-    toast_id: impl Into<String>,
-) {
+pub fn emit_loading_toast(app: &Host, message: impl Into<String>, toast_id: impl Into<String>) {
     let payload = ToastPayload {
         variant: ToastVariant::Loading.as_str(),
         message: message.into(),
@@ -72,7 +68,7 @@ pub fn emit_loading_toast(
 }
 
 /// Dismiss a previously shown loading toast by its ID.
-pub fn dismiss_toast(app: &AppHandle, toast_id: impl AsRef<str>) {
+pub fn dismiss_toast(app: &Host, toast_id: impl AsRef<str>) {
     if let Err(e) = app.emit(EVENT_DISMISS, toast_id.as_ref()) {
         log::error!("Failed to emit toast dismiss event: {e}");
     }

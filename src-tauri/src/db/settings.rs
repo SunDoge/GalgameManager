@@ -2,7 +2,6 @@ use std::cell::RefCell;
 
 use serde::{Deserialize, Serialize};
 use struct_patch::Patch;
-use tauri::AppHandle;
 use ts_rs::TS;
 
 use super::migration::deserialize_local_config_compat;
@@ -10,6 +9,7 @@ use crate::{
     archive::ArchiveConfig,
     db::device::VarMap,
     error::{Error, Result},
+    host::Host,
     sync::{
         BuildOperator, DEFAULT_IO_TIMEOUT, DEFAULT_NON_IO_TIMEOUT, LocalOperator, MyOperation,
         S3Operator, WebdavOperator,
@@ -109,7 +109,7 @@ impl StorageConfig {
 
     pub fn build_operator(
         &self,
-        app: &AppHandle,
+        app: &Host,
         varmap: &VarMap,
     ) -> Result<Box<dyn MyOperation + Send + Sync>> {
         self.build_operator_with_timeouts(app, varmap, DEFAULT_IO_TIMEOUT, DEFAULT_NON_IO_TIMEOUT)
@@ -117,7 +117,7 @@ impl StorageConfig {
 
     pub fn build_operator_with_timeouts(
         &self,
-        app: &AppHandle,
+        app: &Host,
         varmap: &VarMap,
         io_timeout: std::time::Duration,
         non_io_timeout: std::time::Duration,

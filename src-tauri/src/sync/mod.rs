@@ -14,7 +14,6 @@ use ::opendal::{
 use log::{info, warn};
 pub use opendal::{LocalOperator, S3Operator, WebdavOperator};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter as _};
 use ts_rs::TS;
 
 use crate::{
@@ -25,6 +24,7 @@ use crate::{
         settings::{LocalConfig, S3Config, StorageConfig, StorageProvider, WebDavConfig},
     },
     error::{Error, Result},
+    host::Host,
     utils,
 };
 
@@ -75,7 +75,7 @@ fn current_sync_game() -> Option<u32> {
 /// Emit a `sync://failed` event; emitting can only fail if the app/event loop
 /// is shutting down, and unwinding from inside an opendal notify callback
 /// would abort the process, so the result is deliberately ignored.
-fn emit_sync_failed(app: &AppHandle, err: &::opendal::Error) {
+fn emit_sync_failed(app: &Host, err: &::opendal::Error) {
     let _ = app.emit(EVENT_SYNC_FAILED, SyncFailedPayload {
         game_id: current_sync_game(),
         message: err.to_string(),
@@ -175,7 +175,7 @@ pub trait MyOperation {
     /// # Parameters
     ///
     /// - safe=true: will not upload config if local is clean or remote config is newer
-    async fn upload_config(&self, app: &AppHandle, safe: bool) -> Result<UploadConfigStatus> {
+    async fn upload_config(&self, app: &Host, safe: bool) -> Result<UploadConfigStatus> {
         let _guard = CONFIG_UPLOAD_LOCK.lock().await;
 
         // Snapshot + serialize ONCE and derive everything from it: the
@@ -255,11 +255,7 @@ pub trait MyOperation {
     /// - config, false: the old config if applied successfully
     /// - None, false: if check failed, not applied
     /// - None, true: if remote config is None
-    async fn apply_remote_config(
-        &self,
-        app: &AppHandle,
-        safe: bool,
-    ) -> Result<(Option<Config>, bool)> {
+    async fn apply_remote_config(&self, app: &Host, safe: bool) -> Result<(Option<Config>, bool)> {
         let remote_config_opt = self.get_remote_config().await?;
         // remote config is None, do nothing
         let Some(remote_config) = remote_config_opt else {
@@ -371,7 +367,7 @@ impl BuildOperator for LocalConfig {
 }
 
 impl BuildOperator for WebDavConfig {
-    type CTX = AppHandle;
+    type CTX = Host;
 
     fn get_operator(&self) -> Option<Box<dyn MyOperation + Send + Sync>> {
         self.operator
@@ -423,7 +419,7 @@ impl BuildOperator for WebDavConfig {
 }
 
 impl BuildOperator for S3Config {
-    type CTX = AppHandle;
+    type CTX = Host;
 
     fn get_operator(&self) -> Option<Box<dyn MyOperation + Send + Sync>> {
         self.operator
@@ -485,7 +481,7 @@ impl BuildOperator for S3Config {
 /// Takes `storage` by value and keeps no `&StorageConfig` alive across an
 /// await: the RefCell operator caches make it `!Sync`, which would break
 /// the `Send` bound tauri requires of command futures.
-pub async fn test_storage_connection(app: &AppHandle, storage: StorageConfig) -> Result<()> {
+pub async fn test_storage_connection(app: &Host, storage: StorageConfig) -> Result<()> {
     let (varmap, io_timeout, non_io_timeout) = {
         let lock = CONFIG.lock();
         (
@@ -508,7 +504,7 @@ pub async fn test_storage_connection(app: &AppHandle, storage: StorageConfig) ->
             let path = PathBuf::from(resolved);
             // The path can sit on slow/network storage; stat it off the
             // async workers.
-            tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+            crate::host::tasks::spawn_blocking(move || -> Result<()> {
                 if path.is_dir() {
                     Ok(())
                 } else {

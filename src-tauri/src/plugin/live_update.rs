@@ -13,18 +13,18 @@
 
 use indexmap::IndexMap;
 use struct_patch::list::ListPatchOp;
-use tauri::AppHandle;
 
 use super::{PLUGIN_REGISTRY, wine};
 use crate::{
     db::{Config, ConfigPatch},
     exec,
+    host::Host,
     plugin::{PluginConfig, PluginInstance, instance_config},
 };
 
 /// Context passed to [`super::PluginHandler::on_live_update`].
 pub struct LiveUpdateCtx {
-    pub app: AppHandle,
+    pub app: Host,
     pub game_id: u32,
     /// Wine prefix the session was launched with (snapshot from the
     /// pre-patch config); `None` when the game has no Wine plugin instance.
@@ -141,7 +141,7 @@ fn instances_equal(a: &[PluginInstance], b: &[PluginInstance]) -> bool {
 /// lock was held, and its exit cleanup already reclaimed everything this
 /// update would write. Handler errors are logged and don't abort the
 /// remaining updates; handlers surface their own user-facing feedback.
-pub async fn dispatch_live_updates(app: AppHandle, pending: Vec<PendingLiveUpdate>) {
+pub async fn dispatch_live_updates(app: Host, pending: Vec<PendingLiveUpdate>) {
     for update in pending {
         if !exec::is_game_running(update.game_id) {
             continue;

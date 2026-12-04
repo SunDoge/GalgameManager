@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use settings::Settings;
 pub use settings::SettingsPatch;
 use struct_patch::Patch;
-use tauri::{AppHandle, Emitter as _};
 use ts_rs::TS;
 
 // Re-export the auto-generated patch types so other modules (e.g.
@@ -25,6 +24,7 @@ pub use crate::plugin::PluginMetadatasPatch;
 use crate::{
     db::{device::VarMap, migration::migrate},
     error::{Error, Result},
+    host::Host,
     plugin::{
         PluginInstance, PluginMetadatas, deserialize_metadatas_fallback,
         deserialize_plugins_fallback,
@@ -33,6 +33,13 @@ use crate::{
 };
 
 pub static CONFIG_DIR: Lazy<PathBuf> = Lazy::new(|| {
+    if let Some(profile) = crate::host::profile() {
+        return profile
+            .config
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .to_owned();
+    }
     let dir = home::home_dir()
         .unwrap_or_else(|| {
             warn!("cannot find home dir; falling back to current directory");
@@ -45,7 +52,9 @@ pub static CONFIG_DIR: Lazy<PathBuf> = Lazy::new(|| {
 });
 
 pub static CONFIG_FILENAME: &str = "config.toml";
-pub static CONFIG_PATH: Lazy<PathBuf> = Lazy::new(|| CONFIG_DIR.join(CONFIG_FILENAME));
+pub static CONFIG_PATH: Lazy<PathBuf> = Lazy::new(|| {
+    crate::host::profile().map_or_else(|| CONFIG_DIR.join(CONFIG_FILENAME), |p| p.config.clone())
+});
 
 /// Set when the startup config load failed and we fell back to defaults
 /// (the broken file was renamed to `config.toml.bak`). Surfaced to the user
@@ -317,7 +326,7 @@ impl Config {
     /// **not** bumped here. File I/O happens on the writer task, so the
     /// `CONFIG` mutex is never held across disk writes.
     #[inline]
-    pub fn save_and_emit_no_update(&self, app_handle: &AppHandle) -> Result<()> {
+    pub fn save_and_emit_no_update(&self, app_handle: &Host) -> Result<()> {
         app_handle.emit("config://updated", &self)?;
         saver::ConfigSaver::request("save_and_emit_no_update");
         Ok(())
@@ -328,7 +337,7 @@ impl Config {
     /// "real" user action; reserve the `_no_update` variant for internal
     /// bookkeeping (e.g. `last_sync`).
     #[inline]
-    pub fn save_and_emit(&mut self, app_handle: &AppHandle) -> Result<()> {
+    pub fn save_and_emit(&mut self, app_handle: &Host) -> Result<()> {
         self.last_updated = Utc::now();
         self.save_and_emit_no_update(app_handle)
     }
@@ -342,7 +351,7 @@ impl Config {
     /// throttled writes through one task is what prevents a stale
     /// throttled snapshot from overwriting a newer forced write.
     #[inline]
-    pub fn force_save_and_emit_no_update(&self, app_handle: &AppHandle) -> Result<()> {
+    pub fn force_save_and_emit_no_update(&self, app_handle: &Host) -> Result<()> {
         app_handle.emit("config://updated", &self)?;
         if !saver::ConfigSaver::request_force("force_save_and_emit_no_update") {
             // Saver not initialised (early startup): write through directly.
@@ -354,7 +363,7 @@ impl Config {
     /// Same as [`force_save_and_emit_no_update`] but also bumps
     /// `last_updated`.
     #[inline]
-    pub fn force_save_and_emit(&mut self, app_handle: &AppHandle) -> Result<()> {
+    pub fn force_save_and_emit(&mut self, app_handle: &Host) -> Result<()> {
         self.last_updated = Utc::now();
         self.force_save_and_emit_no_update(app_handle)
     }

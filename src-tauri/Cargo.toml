@@ -10,6 +10,11 @@ keywords    = ["galgame", "game-manager", "save-manager", "tauri"]
 categories  = ["games"]
 default-run = "GalgameManager"
 
+[[bin]]
+name = "GalgameManager"
+path = "src/main.rs"
+required-features = ["tauri-app"]
+
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
@@ -56,14 +61,14 @@ struct-patch              = {
 }
 sys-locale                = "0.3"
 tar                       = "0.4"
-tauri                     = { version = "2.12.4", features = ["tray-icon"] }
-tauri-plugin-dialog       = "2"
-tauri-plugin-fs           = "2.7"
-tauri-plugin-notification = "2.7"
-tauri-plugin-opener       = "2.7"
+tauri                     = { version = "2.12.4", features = ["tray-icon"], optional = true }
+tauri-plugin-dialog       = { version = "2", optional = true }
+tauri-plugin-fs           = { version = "2.7", optional = true }
+tauri-plugin-notification = { version = "2.7", optional = true }
+tauri-plugin-opener       = { version = "2.7", optional = true }
 tempfile                  = "3"
 thiserror                 = "2"
-tokio                     = { version = "1", features = ["fs", "macros", "process", "rt", "time"] }
+tokio                     = { version = "1", features = ["fs", "macros", "process", "rt-multi-thread", "time"] }
 tokio-util                = { version = "0.7", features = ["compat"] }
 toml                      = { version = "1.1.8", features = ["preserve_order"] }
 ts-rs                     = {
@@ -79,11 +84,11 @@ walkdir                   = "2"
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", optional = true }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
-tauri-plugin-single-instance = "2.5"
-tauri-plugin-window-state    = "2.5"
+tauri-plugin-single-instance = { version = "2.5", optional = true }
+tauri-plugin-window-state    = { version = "2.5", optional = true }
 
 # ── Linux-only: foreground-window tracking & process tracking ───────────────
 # x11rb: EWMH queries (_NET_ACTIVE_WINDOW / _NET_WM_PID) on X11 / XWayland.
@@ -93,7 +98,7 @@ tauri-plugin-window-state    = "2.5"
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = "0.3"
 x11rb        = { version = "0.14", default-features = false }
-zbus         = { version = "6", default-features = false, features = ["tokio"] }
+zbus         = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 
 # steamlocate: offline Steam library discovery (registry + libraryfolders.vdf
 #              + appmanifest parsing) for the import scanner.
@@ -116,8 +121,9 @@ windows_registry_obj = "0.2"
 windows-result       = { version = "0.4" }
 
 [features]
-default         = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
+default = ["tauri-app", "custom-protocol"]
+tauri-app = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs", "dep:tauri-plugin-notification", "dep:tauri-plugin-opener", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-window-state"]
+custom-protocol = ["tauri-app", "tauri/custom-protocol"]
 
 [lints.cargo]
 non_kebab_case_bins = "allow"

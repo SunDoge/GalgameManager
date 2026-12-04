@@ -143,6 +143,28 @@ pub struct PluginMetadatas {
 }
 
 impl PluginMetadatas {
+    pub(crate) fn defaults_for_new_game(&self) -> Vec<PluginInstance> {
+        let mut plugins = Vec::new();
+        macro_rules! include_default {
+            ($field:ident, $variant:ident) => {
+                if self.$field.enabled && self.$field.auto_add {
+                    plugins.push(PluginInstance::$variant {
+                        config: self.$field.config_defaults.clone(),
+                    });
+                }
+            };
+        }
+        include_default!(execute, Execute);
+        include_default!(auto_upload, AutoUpload);
+        include_default!(game_wrapper, GameWrapper);
+        include_default!(locale_emulator, LocaleEmulator);
+        include_default!(translator, Translator);
+        include_default!(voice_speedup, VoiceSpeedup);
+        include_default!(voice_zerointerrupt, VoiceZerointerrupt);
+        include_default!(wine, Wine);
+        plugins
+    }
+
     /// Check whether the plugin that owns the given instance is enabled.
     #[must_use]
     pub fn is_enabled(&self, instance: &PluginInstance) -> bool {

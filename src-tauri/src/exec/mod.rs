@@ -10,13 +10,13 @@ use dashmap::{DashMap, DashSet};
 use log::{debug, info, warn};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, async_runtime::JoinHandle};
 use tokio::sync::oneshot;
 use ts_rs::TS;
 
 use crate::{
     db::{CONFIG, device::ResolveVar as _},
     error::{Error, Result},
+    host::{Host, tasks::JoinHandle},
     plugin::{LaunchCtx, PluginConfig, Transaction, enabled_plugin_contexts, instance_config},
 };
 
@@ -44,7 +44,7 @@ pub use windows::{GameLaunchRes, game_loop, launch_game, launch_game_steam};
 #[allow(clippy::unused_async)]
 async fn launch_game_steam(
     _game_id: u32,
-    _app: AppHandle,
+    _app: Host,
     _game_start_sender: oneshot::Sender<()>,
     _appid: u32,
     _install_dir: PathBuf,
@@ -77,14 +77,14 @@ impl Drop for LaunchTicket {
 pub fn is_game_running(game_id: u32) -> bool {
     GAME_LOOP_HANDLES
         .get(&game_id)
-        .is_some_and(|h| !h.inner().is_finished())
+        .is_some_and(|h| !crate::host::tasks::is_finished(&h))
 }
 
 /// Ids of all games with a live session (spawned game loop).
 pub fn running_game_ids() -> Vec<u32> {
     GAME_LOOP_HANDLES
         .iter()
-        .filter_map(|r| (!r.inner().is_finished()).then_some(*r.key()))
+        .filter_map(|r| (!crate::host::tasks::is_finished(&r)).then_some(*r.key()))
         .collect()
 }
 
@@ -127,7 +127,7 @@ pub(crate) fn take_pending_playtime(game_id: u32) -> chrono::TimeDelta {
 /// non-zero chunk flushed. Idempotent: drained chunks start re-accumulating
 /// from zero, so a second call only picks up fresh time.
 #[must_use]
-pub fn flush_running_playtime(app: &AppHandle) -> usize {
+pub fn flush_running_playtime(app: &Host) -> usize {
     let mut flushed = 0;
     for game_id in running_game_ids() {
         let chunk = take_pending_playtime(game_id);
@@ -318,7 +318,7 @@ pub struct ResolvedParts {
     pub current_dir: Option<String>,
     pub env: Option<HashMap<String, String>>,
 }
-pub async fn launch_game_with_plugins(app: AppHandle, game_id: u32) -> Result<()> {
+pub async fn launch_game_with_plugins(app: Host, game_id: u32) -> Result<()> {
     // Deduplicate launches: Tauri replays an in-flight invoke when the webview
     // reloads (the aborted ipc fetch falls back to postMessage and re-sends the
     // same command, tauri-apps/tauri#14154, unfixed as of tauri 2.12). `exec`
@@ -466,7 +466,7 @@ pub async fn launch_game_with_plugins(app: AppHandle, game_id: u32) -> Result<()
     let plugins_start = plugins.clone();
     let configs_start = configs.clone();
     let metas_start = metas.clone();
-    let start_res = tauri::async_runtime::spawn(async move {
+    let start_res = crate::host::tasks::spawn(async move {
         let rx_res = game_start_rx.await;
         if rx_res.is_ok() {
             for (handler_key, handler, ctx) in
@@ -486,7 +486,7 @@ pub async fn launch_game_with_plugins(app: AppHandle, game_id: u32) -> Result<()
     let plugins_exit = plugins.clone();
     let configs_exit = configs.clone();
     let metas_exit = metas.clone();
-    let exit_res = tauri::async_runtime::spawn(async move {
+    let exit_res = crate::host::tasks::spawn(async move {
         let rx_res = game_exit_rx.await;
         if rx_res.is_ok() {
             for (handler_key, handler, ctx) in
@@ -531,7 +531,7 @@ pub async fn launch_game_with_plugins(app: AppHandle, game_id: u32) -> Result<()
     };
 
     let app_for_loop = launch.app.clone();
-    let handle = tauri::async_runtime::spawn(async move {
+    let handle = crate::host::tasks::spawn(async move {
         game_loop(res, game_id, app_for_loop, game_exit_tx).await
     });
     _ = GAME_LOOP_HANDLES.insert(game_id, handle);
@@ -541,10 +541,16 @@ pub async fn launch_game_with_plugins(app: AppHandle, game_id: u32) -> Result<()
     // new session.
     LAUNCHING.remove(&game_id);
 
-    if let Err(e) = start_res.await? {
+    if let Err(e) = start_res
+        .await
+        .map_err(|e| Error::JoinError(e.to_string()))?
+    {
         log::error!("start_res error: {e}");
     }
-    if let Err(e) = exit_res.await? {
+    if let Err(e) = exit_res
+        .await
+        .map_err(|e| Error::JoinError(e.to_string()))?
+    {
         log::error!("exit_res error: {e}");
     }
 
@@ -564,12 +570,7 @@ where
         .format("%Y-%m-%d")
         .to_string()
 }
-fn update_game_time(
-    app: &AppHandle,
-    game_id: u32,
-    dur: chrono::TimeDelta,
-    force: bool,
-) -> Result<()> {
+fn update_game_time(app: &Host, game_id: u32, dur: chrono::TimeDelta, force: bool) -> Result<()> {
     let mut lock = CONFIG.lock();
     // Read the toggles before mutably borrowing a game to avoid a borrow clash
     // (settings and games both live on the same Config).

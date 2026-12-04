@@ -136,7 +136,6 @@ mod win_impl {
 
     use log::info;
     use rust_i18n::t;
-    use tauri::Manager as _;
 
     use super::{ArchPreference, SpeedupProvider, speed_change};
     use crate::{
@@ -190,7 +189,7 @@ mod win_impl {
             if config.provider == SpeedupProvider::MMDevAPI {
                 // Stub lives in the app local data dir (not config, to avoid
                 // polluting user config)
-                let stub_dir = ctx.launch.app.path().app_local_data_dir()?;
+                let stub_dir = ctx.launch.app.local_data_dir().to_path_buf();
                 audio_speed_hack::set_mmdevapi_registry(&stub_dir)?;
                 // The registry points to a pure pass-through stub; keeping it
                 // for the whole session is harmless to other processes and

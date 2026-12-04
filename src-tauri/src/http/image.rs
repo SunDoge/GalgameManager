@@ -34,6 +34,7 @@ pub(super) fn is_valid_hash(s: &str) -> bool {
 }
 
 /// Detect MIME type from image magic bytes.
+#[cfg(any(feature = "tauri-app", test))]
 pub(super) fn detect_mime(bytes: &[u8]) -> &'static str {
     if bytes.len() < 4 {
         return "application/octet-stream";

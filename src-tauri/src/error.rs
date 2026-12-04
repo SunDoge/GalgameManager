@@ -22,8 +22,12 @@ pub enum Error {
     #[error("Could not resolve var: {0}")]
     ResolveVar(#[from] easy_strfmt::Error),
 
+    #[cfg(feature = "tauri-app")]
     #[error("Tauri error: {0}")]
     Tauri(#[from] tauri::Error),
+
+    #[error("Event serialization failed: {0}")]
+    EventSerialization(#[from] serde_json::Error),
 
     #[error("Archive error: {0}")]
     Archive(#[from] backhand::BackhandError),
@@ -160,7 +164,7 @@ impl fmt::Display for ReqwestDetailedError {
         // the code and whether it's a client (4xx) or server (5xx) problem.
         if let Some(status) = e.status() {
             let class = if status.is_client_error() { "client" } else { "server" };
-            let url = e.url().map_or("unknown", tauri::Url::as_str);
+            let url = e.url().map_or("unknown", reqwest::Url::as_str);
             return write!(
                 f,
                 "HTTP {} {} ({class} error) for <{url}>",

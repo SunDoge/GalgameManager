@@ -13,7 +13,6 @@ use std::{
 use chrono::Utc;
 use log::info;
 use struct_patch::Patch as _;
-use tauri::{AppHandle, Manager as _};
 
 use crate::{
     archive::{ArchiveInfo, archive_impl, restore_impl},
@@ -24,6 +23,7 @@ use crate::{
     },
     error::{Error, Result},
     exec::launch_game_with_plugins,
+    host::Host,
     logging::LogLevel,
     plugin::{SaveUploadDispatcher, Transaction},
     steam::SteamListResult,
@@ -32,7 +32,7 @@ use crate::{
     utils::list_dir_all,
 };
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn get_config() -> Result<Config> {
     let lock = CONFIG.lock();
     Ok(lock.clone())
@@ -42,13 +42,13 @@ pub fn get_config() -> Result<Config> {
 /// file was backed up as `config.toml.bak`, see `db::CONFIG`). The frontend
 /// polls this once its listeners are up and warns the user — polling instead
 /// of an emitted event so the notice can't be lost to the webview-load race.
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn config_was_corrupted() -> bool {
     crate::db::CONFIG_CORRUPTED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 // called from frontend, do not use it in other places
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn save_config(new_config: Config) -> Result<()> {
     let mut lock = CONFIG.lock();
     *lock = new_config;
@@ -72,8 +72,7 @@ pub fn save_config(new_config: Config) -> Result<()> {
 /// `last_updated` is bumped here, same as `save_config`. The disk write is
 /// throttled; emit is skipped for the same reason as `save_config`.
 // called from frontend, do not use it in other places
-#[tauri::command]
-pub fn patch_config(app: AppHandle, patch: ConfigPatch) -> Result<()> {
+pub fn patch_config(app: Host, patch: ConfigPatch) -> Result<()> {
     let mut lock = CONFIG.lock();
     // Live updates must be collected pre-apply: apply destroys the old plugin
     // configs the diff needs. Dispatched in the background after the lock is
@@ -89,33 +88,33 @@ pub fn patch_config(app: AppHandle, patch: ConfigPatch) -> Result<()> {
         // Re-translate backend-rendered surfaces (tray menu, notifications,
         // toasts) without a restart.
         crate::sync_locale_from_config();
-        crate::tray::refresh_menu(&app);
+        app.refresh_locale();
     }
     if !live_updates.is_empty() {
-        tauri::async_runtime::spawn(crate::plugin::dispatch_live_updates(app, live_updates));
+        crate::host::tasks::spawn(crate::plugin::dispatch_live_updates(app, live_updates));
     }
     ConfigSaver::request("frontend::patch_config");
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn device_id() -> &'static str {
     *DEVICE_UID
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn resolve_var(s: &str) -> Result<String> {
     CONFIG.lock().resolve_var(s)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn log(level: LogLevel, msg: String) {
     log::log!(level.into(), "{msg}");
 }
 
 // region http
 
-#[tauri::command(async)]
+#[cfg_attr(feature = "tauri-app", tauri::command(async))]
 pub async fn prepare_image(
     url: String,
     sha256: Option<String>,
@@ -126,15 +125,13 @@ pub async fn prepare_image(
 
 /// Re-extract cover colors for all games in the background. See
 /// [`crate::color::refresh_all_cover_colors`].
-#[tauri::command(async)]
-pub async fn refresh_all_cover_colors(app: AppHandle) -> Result<()> {
+pub async fn refresh_all_cover_colors(app: Host) -> Result<()> {
     crate::color::refresh_all_cover_colors(&app).await
 }
 
 /// Drop every cached `cover_color`. See
 /// [`crate::color::clear_all_cover_colors`].
-#[tauri::command]
-pub fn clear_all_cover_colors(app: AppHandle) -> Result<()> {
+pub fn clear_all_cover_colors(app: Host) -> Result<()> {
     crate::color::clear_all_cover_colors(&app)
 }
 
@@ -142,7 +139,7 @@ pub fn clear_all_cover_colors(app: AppHandle) -> Result<()> {
 
 /// Ask GitHub for the latest release and compare it with the running version.
 /// See [`crate::update::check_update`].
-#[tauri::command(async)]
+#[cfg_attr(feature = "tauri-app", tauri::command(async))]
 pub async fn check_update() -> Result<UpdateStatus> {
     crate::update::check_update().await
 }
@@ -152,10 +149,9 @@ pub async fn check_update() -> Result<UpdateStatus> {
 /// Resolve the local backup directory for a game's archives:
 /// `<app_local_data>/backup/<game_id>`.
 #[inline]
-fn game_backup_dir(app: &AppHandle, game_id: u32) -> Result<PathBuf> {
+fn game_backup_dir(app: &Host, game_id: u32) -> Result<PathBuf> {
     Ok(app
-        .path()
-        .app_local_data_dir()?
+        .local_data_dir()
         .join("backup")
         .join(game_id.to_string()))
 }
@@ -174,11 +170,10 @@ fn validate_archive_filename(name: &str) -> Result<()> {
 // Sync commands run on the main thread, where blocking IO (directory scans,
 // steamlocate's registry/vdf walk, stat on network paths) freezes the whole
 // window — hence async + spawn_blocking for the disk-bound parts.
-#[tauri::command(async)]
-pub async fn list_local_archive(app: AppHandle, game_id: u32) -> Result<Vec<ArchiveInfo>> {
+pub async fn list_local_archive(app: Host, game_id: u32) -> Result<Vec<ArchiveInfo>> {
     let game_backup_dir = game_backup_dir(&app, game_id)?;
 
-    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<ArchiveInfo>> {
+    crate::host::tasks::spawn_blocking(move || -> Result<Vec<ArchiveInfo>> {
         if !game_backup_dir.exists() {
             return Ok(vec![]);
         }
@@ -188,8 +183,7 @@ pub async fn list_local_archive(app: AppHandle, game_id: u32) -> Result<Vec<Arch
     .map_err(|e| Error::JoinError(e.to_string()))?
 }
 
-#[tauri::command]
-pub fn delete_local_archive(app: AppHandle, game_id: u32, archive_filename: String) -> Result<()> {
+pub fn delete_local_archive(app: Host, game_id: u32, archive_filename: String) -> Result<()> {
     validate_archive_filename(&archive_filename)?;
     let game_backup_dir = game_backup_dir(&app, game_id)?;
     let archive_path = game_backup_dir.join(archive_filename);
@@ -198,17 +192,15 @@ pub fn delete_local_archive(app: AppHandle, game_id: u32, archive_filename: Stri
     Ok(())
 }
 
-#[tauri::command]
-pub fn delete_local_archive_all(app: AppHandle, game_id: u32) -> Result<()> {
+pub fn delete_local_archive_all(app: Host, game_id: u32) -> Result<()> {
     let game_backup_dir = game_backup_dir(&app, game_id)?;
     fs::remove_dir_all(&game_backup_dir)?;
     info!("delete all local archive: {}", game_backup_dir.display());
     Ok(())
 }
 
-#[tauri::command]
 pub fn rename_local_archive(
-    app: AppHandle,
+    app: Host,
     game_id: u32,
     archive_filename: String,
     new_archive_filename: String,
@@ -231,8 +223,7 @@ pub fn rename_local_archive(
 // window (webview included) for the duration of a multi-hundred-MB zstd
 // job — hence async + spawn_blocking, which also keeps the CPU-bound work
 // off the async runtime workers.
-#[tauri::command(async)]
-pub async fn archive(app: AppHandle, game_id: u32) -> Result<String> {
+pub async fn archive(app: Host, game_id: u32) -> Result<String> {
     let game_backup_dir = game_backup_dir(&app, game_id)?;
 
     let (archive_conf, paths, device_name) = {
@@ -247,15 +238,14 @@ pub async fn archive(app: AppHandle, game_id: u32) -> Result<String> {
     };
 
     // logged inner
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::host::tasks::spawn_blocking(move || {
         archive_impl(&device_name, &archive_conf, &game_backup_dir, &paths)
     })
     .await
     .map_err(|e| Error::JoinError(e.to_string()))?
 }
 
-#[tauri::command(async)]
-pub async fn extract(app: AppHandle, game_id: u32, archive_filename: String) -> Result<()> {
+pub async fn extract(app: Host, game_id: u32, archive_filename: String) -> Result<()> {
     validate_archive_filename(&archive_filename)?;
     let game_backup_dir = game_backup_dir(&app, game_id)?;
 
@@ -267,7 +257,7 @@ pub async fn extract(app: AppHandle, game_id: u32, archive_filename: String) -> 
     };
 
     // logged inner
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::host::tasks::spawn_blocking(move || {
         restore_impl(&archive_conf, &game_backup_dir, &archive_filename, &paths)
     })
     .await
@@ -277,7 +267,7 @@ pub async fn extract(app: AppHandle, game_id: u32, archive_filename: String) -> 
 // region sync
 
 #[inline]
-fn build_operator_with_varmap(app: &AppHandle) -> Result<Box<dyn MyOperation + Send + Sync>> {
+fn build_operator_with_varmap(app: &Host) -> Result<Box<dyn MyOperation + Send + Sync>> {
     use std::time::Duration;
 
     let lock = CONFIG.lock();
@@ -290,14 +280,12 @@ fn build_operator_with_varmap(app: &AppHandle) -> Result<Box<dyn MyOperation + S
         .build_operator_with_timeouts(app, varmap, io_timeout, non_io_timeout)
 }
 
-#[tauri::command(async)]
-pub async fn list_archive(app: AppHandle, game_id: u32) -> Result<Vec<ArchiveInfo>> {
+pub async fn list_archive(app: Host, game_id: u32) -> Result<Vec<ArchiveInfo>> {
     let op = build_operator_with_varmap(&app)?;
     with_sync_game(game_id, op.list_archive(game_id)).await
 }
 
-#[tauri::command(async)]
-pub async fn upload_archive(app: AppHandle, game_id: u32, archive_filename: String) -> Result<()> {
+pub async fn upload_archive(app: Host, game_id: u32, archive_filename: String) -> Result<()> {
     validate_archive_filename(&archive_filename)?;
     info!("uploading archive: game_id={game_id}, archive_filename={archive_filename}");
 
@@ -314,7 +302,7 @@ pub async fn upload_archive(app: AppHandle, game_id: u32, archive_filename: Stri
         build_operator_with_varmap(&app)?.upload_archive(
             game_id,
             &archive_filename,
-            &app.path().app_local_data_dir()?.join("backup"),
+            &app.local_data_dir().join("backup"),
         ),
     )
     .await
@@ -328,21 +316,18 @@ pub async fn upload_archive(app: AppHandle, game_id: u32, archive_filename: Stri
     Ok(())
 }
 
-#[tauri::command(async)]
-pub async fn delete_archive(app: AppHandle, game_id: u32, archive_filename: String) -> Result<()> {
+pub async fn delete_archive(app: Host, game_id: u32, archive_filename: String) -> Result<()> {
     validate_archive_filename(&archive_filename)?;
     let op = build_operator_with_varmap(&app)?;
     with_sync_game(game_id, op.delete_archive(game_id, &archive_filename)).await
 }
 
-#[tauri::command(async)]
-pub async fn delete_archive_all(app: AppHandle, game_id: u32) -> Result<()> {
+pub async fn delete_archive_all(app: Host, game_id: u32) -> Result<()> {
     let op = build_operator_with_varmap(&app)?;
     with_sync_game(game_id, op.delete_archive_all(game_id)).await
 }
 
-#[tauri::command(async)]
-pub async fn pull_archive(app: AppHandle, game_id: u32, archive_filename: String) -> Result<()> {
+pub async fn pull_archive(app: Host, game_id: u32, archive_filename: String) -> Result<()> {
     validate_archive_filename(&archive_filename)?;
     let op = build_operator_with_varmap(&app)?;
     with_sync_game(
@@ -350,15 +335,14 @@ pub async fn pull_archive(app: AppHandle, game_id: u32, archive_filename: String
         op.pull_archive(
             game_id,
             &archive_filename,
-            &app.path().app_local_data_dir()?.join("backup"),
+            &app.local_data_dir().join("backup"),
         ),
     )
     .await
 }
 
-#[tauri::command(async)]
 pub async fn rename_remote_archive(
-    app: AppHandle,
+    app: Host,
     game_id: u32,
     archive_filename: String,
     new_archive_filename: String,
@@ -375,7 +359,7 @@ pub async fn rename_remote_archive(
 
 /// Operator needs to be cleaned every time the config of storage backend is
 /// changed
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn clean_current_operator() {
     CONFIG.lock().settings.storage.clean_current_operator();
 }
@@ -384,9 +368,8 @@ pub fn clean_current_operator() {
 /// See [`crate::sync::test_storage_connection`]. Returns the full error
 /// chain as a string so the settings page can surface the underlying cause
 /// (DNS failure, 401, missing directory, ...) to the user.
-#[tauri::command(async)]
 pub async fn test_storage_connection(
-    app: AppHandle,
+    app: Host,
     storage: crate::db::settings::StorageConfig,
 ) -> std::result::Result<(), String> {
     crate::sync::test_storage_connection(&app, storage)
@@ -394,8 +377,7 @@ pub async fn test_storage_connection(
         .map_err(|e| crate::error::format_error_chain(&e))
 }
 
-#[tauri::command(async)]
-pub async fn upload_config(app: AppHandle, safe: bool) -> Result<UploadConfigStatus> {
+pub async fn upload_config(app: Host, safe: bool) -> Result<UploadConfigStatus> {
     info!("upload_config triggered, safe: {safe}");
     let op = build_operator_with_varmap(&app)?;
     let res = op.upload_config(&app, safe).await?;
@@ -411,8 +393,7 @@ pub async fn upload_config(app: AppHandle, safe: bool) -> Result<UploadConfigSta
 }
 
 // currently not used. please use apply_remote_config instead.
-#[tauri::command(async)]
-pub async fn get_remote_config(app: AppHandle) -> Result<Option<Config>> {
+pub async fn get_remote_config(app: Host) -> Result<Option<Config>> {
     // prevent downloading config if storage is not configured
     if CONFIG.lock().settings.storage.is_not_set() {
         return Ok(None);
@@ -420,8 +401,7 @@ pub async fn get_remote_config(app: AppHandle) -> Result<Option<Config>> {
     build_operator_with_varmap(&app)?.get_remote_config().await
 }
 
-#[tauri::command(async)]
-pub async fn apply_remote_config(app: AppHandle, safe: bool) -> Result<(Option<Config>, bool)> {
+pub async fn apply_remote_config(app: Host, safe: bool) -> Result<(Option<Config>, bool)> {
     build_operator_with_varmap(&app)?
         .apply_remote_config(&app, safe)
         .await
@@ -429,18 +409,17 @@ pub async fn apply_remote_config(app: AppHandle, safe: bool) -> Result<(Option<C
 
 // region exec
 
-#[tauri::command(async)]
-pub async fn exec(app: AppHandle, game_id: u32) -> Result<()> {
+pub async fn exec(app: Host, game_id: u32) -> Result<()> {
     launch_game_with_plugins(app, game_id).await
 }
 
 // currently not used
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn is_game_running(game_id: u32) -> bool {
     crate::exec::is_game_running(game_id)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn running_game_ids() -> Vec<u32> {
     crate::exec::running_game_ids()
 }
@@ -449,7 +428,7 @@ pub fn running_game_ids() -> Vec<u32> {
 ///
 /// Resolves variables first, then checks existence. Returns a `Vec<bool>`
 /// with the same length and order as the input.
-#[tauri::command(async)]
+#[cfg_attr(feature = "tauri-app", tauri::command(async))]
 pub async fn paths_exist(paths: Vec<String>) -> Result<Vec<bool>> {
     // Variable resolution is cheap and stays under the lock; the stat calls
     // can hit network paths and go to the blocking pool.
@@ -457,7 +436,7 @@ pub async fn paths_exist(paths: Vec<String>) -> Result<Vec<bool>> {
         let lock = CONFIG.lock();
         paths.iter().map(|p| lock.resolve_var(p).ok()).collect()
     };
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::host::tasks::spawn_blocking(move || {
         resolved
             .into_iter()
             .map(|r| r.is_some_and(|resolved| Path::new(&resolved).exists()))
@@ -470,7 +449,7 @@ pub async fn paths_exist(paths: Vec<String>) -> Result<Vec<bool>> {
 /// Open the directory containing the game executable in the system file
 /// manager. Steam games open their install dir instead (`steam://` URLs
 /// have no parent).
-#[tauri::command(async)]
+#[cfg_attr(feature = "tauri-app", tauri::command(async))]
 pub async fn open_game_dir(game_id: u32) -> Result<()> {
     // Clone out of the CONFIG lock: the Steam resolution below
     // (steamlocate: registry + library manifests) is synchronous IO and must
@@ -485,7 +464,7 @@ pub async fn open_game_dir(game_id: u32) -> Result<()> {
         )
     };
 
-    let dir: PathBuf = tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf> {
+    let dir: PathBuf = crate::host::tasks::spawn_blocking(move || -> Result<PathBuf> {
         if let Some(steam) = &steam {
             crate::steam::resolve_app_install_dir(steam.appid)
                 .or_else(|| {
@@ -515,9 +494,9 @@ pub async fn open_game_dir(game_id: u32) -> Result<()> {
 
 /// Scan the local Steam library for installed games (import candidates).
 /// Only meant for the import dialog — never during normal browsing.
-#[tauri::command(async)]
+#[cfg_attr(feature = "tauri-app", tauri::command(async))]
 pub async fn list_steam_games() -> Result<SteamListResult> {
-    tauri::async_runtime::spawn_blocking(crate::steam::list_installed_games)
+    crate::host::tasks::spawn_blocking(crate::steam::list_installed_games)
         .await
         .map_err(|e| Error::JoinError(e.to_string()))?
 }
@@ -531,8 +510,7 @@ pub async fn list_steam_games() -> Result<SteamListResult> {
 // which is emitted by `update_game_time` on every save — keeping one source of
 // truth and giving the charts live updates for free.
 
-#[tauri::command]
-pub fn clear_all_daily_playtime(app: AppHandle) -> Result<()> {
+pub fn clear_all_daily_playtime(app: Host) -> Result<()> {
     let mut lock = CONFIG.lock();
     for game in &mut lock.games {
         game.daily_playtime.clear();
@@ -563,4 +541,100 @@ mod tests {
         assert!(validate_archive_filename("..\\evil").is_err());
         assert!(validate_archive_filename("C:\\abs").is_err());
     }
+}
+
+/// Fields edited by the native library form. Session statistics and plugin
+/// configuration are owned by the backend and survive edits to these fields.
+pub struct GameEdit {
+    pub id: Option<u32>,
+    pub name: String,
+    pub executable: Option<String>,
+    pub cover: Option<String>,
+    pub save_paths: Vec<String>,
+    pub plugins: Option<Vec<crate::plugin::PluginInstance>>,
+    pub steam: Option<crate::steam::SteamInfo>,
+}
+
+pub fn edit_game(host: &Host, edit: GameEdit) -> Result<u32> {
+    if let Some(id) = edit.id
+        && edit.plugins.is_some()
+        && crate::exec::is_game_running(id)
+    {
+        return Err(Error::Cloned(
+            "Close the game before changing its plugin list".into(),
+        ));
+    }
+    let mut config = CONFIG.lock();
+    let game = if let Some(id) = edit.id {
+        config.get_game_by_id_mut(id)?
+    } else {
+        let id = config
+            .games
+            .iter()
+            .map(|game| game.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| Error::Cloned("No game ID available".into()))?;
+        let defaults = config.plugin_metadatas.defaults_for_new_game();
+        config.games.push(crate::db::Game {
+            id,
+            added_time: Utc::now(),
+            plugins: defaults,
+            ..Default::default()
+        });
+        config.get_game_by_id_mut(id)?
+    };
+    game.name = edit.name;
+    game.excutable_path = edit.executable;
+    game.save_paths = edit.save_paths;
+    if let Some(plugins) = edit.plugins {
+        game.plugins = plugins;
+    }
+    if let Some(steam) = edit.steam {
+        game.steam = Some(steam);
+    }
+    if game.image_url != edit.cover {
+        game.image_url = edit.cover;
+        game.image_sha256 = None;
+        game.cover_color = None;
+    }
+    let id = game.id;
+    config.force_save_and_emit(host)?;
+    Ok(id)
+}
+
+pub fn remove_game(host: &Host, id: u32) -> Result<()> {
+    if crate::exec::is_game_running(id) {
+        return Err(Error::Cloned("Close the game before removing it".into()));
+    }
+    let mut config = CONFIG.lock();
+    let index = config
+        .games
+        .iter()
+        .position(|game| game.id == id)
+        .ok_or(Error::GameNotFound)?;
+    config.games.remove(index);
+    config.force_save_and_emit(host)
+}
+
+/// Change the current device without overwriting other devices or unrelated settings.
+pub fn edit_current_device(
+    host: &Host,
+    name: String,
+    variables: crate::db::device::VarMap,
+) -> Result<()> {
+    let mut config = CONFIG.lock();
+    if let Some(device) = config.get_device_mut() {
+        device.name = name;
+        device.variables = variables;
+    } else {
+        config.devices.push(crate::db::device::Device {
+            name,
+            uid: DEVICE_UID.to_string(),
+            variables,
+        });
+    }
+    config.settings.storage.clean_current_operator();
+    config.force_save_and_emit(host)
 }

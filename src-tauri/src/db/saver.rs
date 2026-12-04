@@ -16,11 +16,11 @@ use std::{
 };
 
 use rust_i18n::t;
-use tauri::AppHandle;
 use tokio::sync::oneshot;
 
 use crate::{
     db::Config,
+    host::Host,
     utils::{
         persist::ThrottledWriter,
         toast::{self, ToastVariant},
@@ -42,7 +42,7 @@ type StoreFn = Arc<dyn Fn(&Config) -> Result<(), String> + Send + Sync>;
 /// Type-erased "report a store failure to the user" closure. Production
 /// emits a frontend toast.
 ///
-/// NOTE: deliberately a closure instead of an `AppHandle` — any `AppHandle`
+/// NOTE: deliberately a closure instead of an `Host` — any `Host`
 /// reachable from the writer task would pull the wry/tao/muda type graph
 /// into `cargo test` binaries, and the resulting import of muda's
 /// `TaskDialogIndirect` (comctl32 v6 only) makes the manifest-less test
@@ -72,7 +72,7 @@ impl ConfigSaver {
     /// called inside a tokio runtime context — e.g. from
     /// `tauri::Builder::setup`. The first call installs the global handle
     /// accessible via [`ConfigSaver::get`].
-    pub fn init(app: &AppHandle) -> &'static ConfigSaver {
+    pub fn init(app: &Host) -> &'static ConfigSaver {
         let app = app.clone();
         CONFIG_SAVER_INNER.get_or_init(|| {
             let snapshot = default_snapshot();

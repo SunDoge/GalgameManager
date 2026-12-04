@@ -8,7 +8,6 @@ use std::path::Path;
 
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
-use tauri::Manager as _;
 use ts_rs::TS;
 
 use super::{PluginConfig, PluginContext, SaveUploadDispatcher, Transaction};
@@ -108,7 +107,7 @@ impl super::PluginHandler for AutoUploadPlugin {
             return Ok(());
         }
 
-        let data_dir = ctx.launch.app.path().app_local_data_dir()?;
+        let data_dir = ctx.launch.app.local_data_dir().to_path_buf();
         let game_backup_dir = data_dir.join("backup").join(ctx.launch.game_id.to_string());
 
         let (archive_conf, device_name, storage, varmap, io_timeout, non_io_timeout) = {
@@ -139,7 +138,7 @@ impl super::PluginHandler for AutoUploadPlugin {
         // off the async runtime workers (same rationale as the `archive`
         // command in bindings.rs).
         let save_paths = std::mem::take(&mut game.save_paths);
-        let archive_res = tauri::async_runtime::spawn_blocking(move || {
+        let archive_res = crate::host::tasks::spawn_blocking(move || {
             crate::archive::archive_impl(&device_name, &archive_conf, &game_backup_dir, &save_paths)
         })
         .await
@@ -251,7 +250,7 @@ impl super::PluginHandler for AutoUploadPlugin {
                 // Deletions are synchronous disk IO; keep them off the async
                 // runtime workers. Errors are already logged inside.
                 let local_game_dir = data_dir.join("backup").join(ctx.launch.game_id.to_string());
-                if let Err(e) = tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = crate::host::tasks::spawn_blocking(move || {
                     prune_local(&local_game_dir, max_kept as usize);
                 })
                 .await

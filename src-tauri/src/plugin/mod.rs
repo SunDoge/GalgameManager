@@ -29,13 +29,13 @@ pub use config::{
 pub use live_update::{LiveUpdateCtx, collect_live_updates, dispatch_live_updates};
 use parking_lot::Mutex;
 use serde::Deserialize;
-use tauri::AppHandle;
 pub use transaction::{CleanupPhase, Transaction};
 
 use crate::{
     db::device::ResolveVar,
     error::{Error, Result},
     exec::StartCtx,
+    host::Host,
 };
 
 // region: Plugin handler trait and context
@@ -46,7 +46,7 @@ use crate::{
 /// After the launch-override phase the contents are effectively frozen
 /// (no further mutations).
 pub struct LaunchCtx {
-    pub app: AppHandle,
+    pub app: Host,
     pub game_id: u32,
     /// Resolved game executable path.
     pub exe_path: String,
@@ -315,7 +315,7 @@ pub struct SaveUploadDispatcher {
 }
 
 impl SaveUploadDispatcher {
-    pub fn new(app: &AppHandle, game_id: u32, transaction: Transaction) -> Result<Self> {
+    pub fn new(app: &Host, game_id: u32, transaction: Transaction) -> Result<Self> {
         let (plugins, metas, exe_path, current_dir) = {
             let lock = crate::db::CONFIG.lock();
             let game = lock.get_game_by_id(game_id)?;

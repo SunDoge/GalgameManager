@@ -33,9 +33,8 @@
 use std::fs;
 
 use futures::stream::{self, StreamExt};
-use tauri::AppHandle;
 
-use crate::{db::CONFIG, error::Result, http::IMAGE_CACHE_DIR};
+use crate::{db::CONFIG, error::Result, host::Host, http::IMAGE_CACHE_DIR};
 
 /// Resolve an image's cache hash and, on demand, derive its accent color.
 ///
@@ -76,7 +75,7 @@ pub async fn prepare_image(
 /// across the tokio blocking pool either way.
 const REFRESH_CONCURRENCY: usize = 8;
 
-pub async fn refresh_all_cover_colors(app: &AppHandle) -> Result<()> {
+pub async fn refresh_all_cover_colors(app: &Host) -> Result<()> {
     // Snapshot under a short lock so the (slow) downloads / decodes below
     // don't block other CONFIG users.
     let tasks: Vec<(u32, String, Option<String>)> = {
@@ -121,7 +120,7 @@ pub async fn refresh_all_cover_colors(app: &AppHandle) -> Result<()> {
 /// `appearance.extract_cover_color` toggle off so the statistics page falls
 /// back to the golden-angle palette and `prepare_image` stops doing color
 /// work on subsequent loads.
-pub fn clear_all_cover_colors(app: &AppHandle) -> Result<()> {
+pub fn clear_all_cover_colors(app: &Host) -> Result<()> {
     let mut cleared = 0usize;
     let mut lock = CONFIG.lock();
     for g in &mut lock.games {
@@ -139,7 +138,7 @@ pub fn clear_all_cover_colors(app: &AppHandle) -> Result<()> {
 /// a transient I/O hiccup can't break image display.
 async fn compute_color(hash: &str) -> Option<String> {
     let hash = hash.to_string();
-    match tauri::async_runtime::spawn_blocking(move || {
+    match crate::host::tasks::spawn_blocking(move || {
         fs::read(IMAGE_CACHE_DIR.join(&hash))
             .ok()
             .and_then(|bytes| extract_color(&bytes))

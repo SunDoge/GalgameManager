@@ -8,7 +8,6 @@ use std::{
 use chrono::TimeDelta;
 use log::{error, info, trace, warn};
 use parking_lot::Mutex;
-use tauri::{AppHandle, Emitter as _};
 use tokio::{sync::oneshot, time};
 use windows::Win32::{
     Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE},
@@ -30,6 +29,7 @@ use windows_result::BOOL;
 use crate::{
     db::CONFIG,
     error::{Error, Result},
+    host::Host,
     steam::SteamError,
     utils::win_procs,
 };
@@ -267,7 +267,7 @@ impl GameLaunchRes {
 
 pub async fn launch_game(
     game_id: u32,
-    app: AppHandle,
+    app: Host,
     game_start_sender: oneshot::Sender<()>,
     start_ctx: super::StartCtx,
 ) -> Result<GameLaunchRes> {
@@ -326,7 +326,7 @@ const STEAM_SIBLING_WINDOW_SECS: u64 = 30;
 
 pub async fn launch_game_steam(
     game_id: u32,
-    app: AppHandle,
+    app: Host,
     game_start_sender: oneshot::Sender<()>,
     appid: u32,
     install_dir: PathBuf,
@@ -392,7 +392,7 @@ pub async fn launch_game_steam(
 /// Off-thread process snapshot: pids whose exe path lies under `dir`.
 async fn snapshot_pids_under(dir: &Path) -> Vec<u32> {
     let dir = dir.to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || find_pids_under_sync(&dir))
+    crate::host::tasks::spawn_blocking(move || find_pids_under_sync(&dir))
         .await
         .unwrap_or_default()
 }
@@ -508,7 +508,7 @@ fn spawn_sibling_scanner(job_handle: HANDLE, install_dir: PathBuf, seen: Arc<Mut
 pub async fn game_loop(
     mut job: GameLaunchRes,
     game_id: u32,
-    app: AppHandle,
+    app: Host,
     game_exit_sender: oneshot::Sender<()>,
 ) -> Result<()> {
     let mut interval = time::interval(Duration::from_secs(1));

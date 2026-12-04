@@ -1,16 +1,18 @@
 use std::time::Duration;
 
 use log::{error, info};
-use tauri::{AppHandle, Emitter as _};
 use tokio::{sync::oneshot, time};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    host::Host,
+};
 
 pub type GameLaunchRes = tokio::process::Child;
 
 pub async fn launch_game(
     game_id: u32,
-    app: AppHandle,
+    app: Host,
     game_start_sender: oneshot::Sender<()>,
     start_ctx: super::StartCtx,
 ) -> Result<GameLaunchRes> {
@@ -27,7 +29,7 @@ pub async fn launch_game(
 pub async fn game_loop(
     mut child: GameLaunchRes,
     game_id: u32,
-    app: AppHandle,
+    app: Host,
     game_exit_sender: oneshot::Sender<()>,
 ) -> Result<()> {
     let mut interval = time::interval(Duration::from_secs(60));

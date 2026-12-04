@@ -75,7 +75,7 @@ impl ThrottledWriter {
             tx,
             flush: flush.clone(),
         };
-        tauri::async_runtime::spawn(writer_loop(name, interval, rx, flush, on_error));
+        crate::host::tasks::spawn(writer_loop(name, interval, rx, flush, on_error));
         writer
     }
 
@@ -130,7 +130,7 @@ impl std::fmt::Display for ThrottledWriter {
 
 /// The throttle loop. Exposed for the in-file tests, which spawn it on a
 /// `#[tokio::test]` runtime (production goes through
-/// [`ThrottledWriter::spawn`] which uses `tauri::async_runtime::spawn`).
+/// [`ThrottledWriter::spawn`] which uses `crate::host::tasks::spawn`).
 async fn writer_loop(
     name: &'static str,
     interval: Duration,

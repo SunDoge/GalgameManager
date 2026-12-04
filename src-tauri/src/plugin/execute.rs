@@ -205,7 +205,7 @@ impl super::PluginHandler for ExecutePlugin {
             // outlive many game sessions. A SIGTERMed target may take a
             // while to exit, so wait on the blocking pool instead of inline
             // (on Windows wait() is harmless and keeps one code path).
-            tauri::async_runtime::spawn_blocking(move || {
+            crate::host::tasks::spawn_blocking(move || {
                 for (mut child, signal) in processes {
                     if let Err(e) = child.wait() {
                         log::warn!("Failed to reap tracked process ({signal:?}): {e}");

@@ -294,7 +294,7 @@ fn game_card(
                 .gap(6.)
                 .clip(true)
                 + |cx| {
-                    let info_hovered = cx.hovered();
+                    let info_hovered = cx.hovered_within();
                     let title_size = if game.name.chars().count() > 12 { 14 } else { 15 };
                     let info_opacity = if info_hovered { 0.35 } else { 1. };
 

@@ -731,6 +731,7 @@ impl Manager {
         let mut totals = Vec::new();
         for game in &self.catalog.games {
             let mut total = 0_u64;
+            let mut by_month = [0_u64; 12];
             for (key, seconds) in &game.daily_playtime {
                 if let Ok(day) = key.parse::<NaiveDate>()
                     && (start..end).contains(&day)
@@ -740,14 +741,25 @@ impl Manager {
                     } else {
                         (day - start).num_days() as usize
                     };
-                    daily[bin] += u64::from(*seconds);
-                    if *seconds != 0 {
-                        series[bin].push((game.id, *seconds, game_color(game)));
+                    let seconds = u64::from(*seconds);
+                    daily[bin] += seconds;
+                    if self.stat_range == 2 {
+                        by_month[bin] += seconds;
+                    } else if seconds != 0 {
+                        series[bin].push((game.id, seconds, game_color(game)));
                     }
-                    total += u64::from(*seconds);
+                    total += seconds;
                 }
             }
             if total > 0 {
+                if self.stat_range == 2 {
+                    let color = game_color(game);
+                    for (month, seconds) in by_month.into_iter().enumerate() {
+                        if seconds != 0 {
+                            series[month].push((game.id, seconds, color));
+                        }
+                    }
+                }
                 totals.push((game, total));
             }
         }

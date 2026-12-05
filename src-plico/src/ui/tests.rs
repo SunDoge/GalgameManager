@@ -95,3 +95,23 @@ fn plugins_expand_and_settings_tabs_switch() {
     ui.click("通用").unwrap();
     assert_eq!(ui.view().settings_tab, 0);
 }
+
+#[test]
+fn hovering_card_details_reveals_available_actions() {
+    let mut catalog = sample_catalog();
+    catalog.games.truncate(1);
+    let mut ui = Tester::new(Manager::new(catalog, None), 1040, 750).unwrap();
+    ui.move_pointer(240., 320.).unwrap();
+    assert!(ui.has_text("备份存档"));
+    assert!(ui.has_text("编辑游戏"));
+    assert!(ui.has_text("存档管理"));
+}
+
+#[test]
+fn year_statistics_aggregate_multiple_days_in_the_same_month() {
+    let mut ui = Tester::new(Manager::new(sample_catalog(), None), 1040, 750).unwrap();
+    ui.click("统计").unwrap();
+    ui.click("年").unwrap();
+    assert_eq!(ui.view().stat_range, 2);
+    assert!(ui.has_text("20h 26m"));
+}

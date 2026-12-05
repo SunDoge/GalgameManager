@@ -15,7 +15,11 @@ use plico::{
     widgets::{Toast, ToastHost, ToastKind},
 };
 use plico_desktop::{HostView, WakeCallback};
-use std::{path::Path, sync::mpsc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
@@ -26,7 +30,13 @@ enum Page {
     Settings,
 }
 
-struct CoverUpdate(u32, ImageAsset);
+struct CoverUpdate(u32, Option<String>, ImageAsset);
+
+struct CoverJob {
+    id: u32,
+    url: Option<String>,
+    paths: Vec<PathBuf>,
+}
 
 pub struct Manager {
     catalog: Catalog,
@@ -46,7 +56,7 @@ pub struct Manager {
     modal: ModalState,
     cover_updates: mpsc::Receiver<CoverUpdate>,
     cover_tx: Option<mpsc::Sender<CoverUpdate>>,
-    cover_jobs: Vec<(u32, Vec<std::path::PathBuf>)>,
+    cover_jobs: Vec<CoverJob>,
     backend: Option<Backend>,
     tray: Option<plico_desktop::desktop::DesktopClient>,
     archives: Option<(
@@ -71,7 +81,16 @@ impl Manager {
         let base = config
             .and_then(Path::parent)
             .unwrap_or_else(|| Path::new("."));
-        let cover_jobs = catalog.cover_paths(base);
+        let mut local_paths: HashMap<_, _> = catalog.cover_paths(base).into_iter().collect();
+        let cover_jobs = catalog
+            .games
+            .iter()
+            .map(|game| CoverJob {
+                id: game.id,
+                url: game.image_url.clone(),
+                paths: local_paths.remove(&game.id).unwrap_or_default(),
+            })
+            .collect();
         let (cover_tx, cover_updates) = mpsc::channel();
         let chinese = !catalog.settings.appearance.language.starts_with("en");
         let dark = catalog.settings.appearance.theme != "light";
@@ -116,18 +135,6 @@ impl Manager {
         }
     }
     pub fn connect(&mut self, backend: Backend) {
-        for game in &self.catalog.games {
-            if let Some(url) = game.image_url.as_deref()
-                && (url.starts_with("https://") || url.starts_with("http://"))
-                && !self
-                    .cover_jobs
-                    .iter()
-                    .find(|(id, _)| *id == game.id)
-                    .is_some_and(|(_, paths)| paths.iter().any(|path| path.is_file()))
-            {
-                backend.cover(game);
-            }
-        }
         self.storage_editor = Some(storage::StorageEditor::new(
             galgame_core::db::CONFIG.lock().settings.storage.clone(),
         ));
@@ -424,13 +431,18 @@ impl HostView for Manager {
         if jobs.is_empty() {
             return;
         }
+        let request_cover = self.backend.as_ref().map(Backend::cover_requester);
         std::thread::spawn(move || {
-            for (id, paths) in jobs {
+            for CoverJob { id, url, paths } in jobs {
                 if let Some(asset) = catalog::read_cover(&paths) {
-                    if tx.send(CoverUpdate(id, asset)).is_err() {
+                    if tx.send(CoverUpdate(id, url, asset)).is_err() {
                         break;
                     }
                     wake();
+                } else if let (Some(request_cover), Some(url)) = (&request_cover, url)
+                    && (url.starts_with("https://") || url.starts_with("http://"))
+                {
+                    request_cover(id, url);
                 }
             }
         });
@@ -448,8 +460,13 @@ impl HostView for Manager {
             }
         }
         let mut changed = false;
-        for CoverUpdate(id, asset) in self.cover_updates.try_iter() {
-            if let Some(game) = self.catalog.games.iter_mut().find(|game| game.id == id) {
+        for CoverUpdate(id, url, asset) in self.cover_updates.try_iter() {
+            if let Some(game) = self
+                .catalog
+                .games
+                .iter_mut()
+                .find(|game| game.id == id && game.image_url == url)
+            {
                 game.cover = Some(asset);
                 changed = true;
             }

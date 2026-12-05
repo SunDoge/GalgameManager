@@ -66,6 +66,33 @@ fn compact_catalog_reads_without_requiring_other_fields() {
 }
 
 #[test]
+fn startup_loads_local_cover_after_the_wake_callback_is_installed() {
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path().join("cover.png");
+    std::fs::write(&path, include_bytes!("../../../src-tauri/icons/32x32.png")).unwrap();
+    let catalog = catalog::parse(
+        r#"
+        [[games]]
+        id = 13
+        name = "Sample"
+        imageUrl = "cover.png"
+        "#,
+    )
+    .unwrap();
+    let mut manager = Manager::new(catalog, Some(&profile.path().join("config.toml")));
+    assert!(manager.cover_updates.try_recv().is_err());
+    assert!(manager.catalog.games[0].cover.is_none());
+
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    manager.set_wake_callback(std::sync::Arc::new(move || {
+        let _ = wake_tx.send(());
+    }));
+    wake_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(manager.poll_updates());
+    assert!(manager.catalog.games[0].cover.is_some());
+}
+
+#[test]
 fn statistics_disabled_state_routes_to_game_settings() {
     let mut catalog = sample_catalog();
     catalog.settings.launch.daily_stat = false;

@@ -370,17 +370,23 @@ impl Backend {
         let Some(url) = game.image_url.clone() else {
             return;
         };
-        let id = game.id;
+        self.cover_requester()(game.id, url);
+    }
+
+    pub fn cover_requester(&self) -> impl Fn(u32, String) + Send + use<> {
         let inbox = self.inbox.clone();
-        tasks::spawn(async move {
-            let resolved = bindings::resolve_var(&url).unwrap_or_else(|_| url.clone());
-            if let Ok(key) = galgame_core::http::prepare_image(&resolved, None).await {
-                let path = galgame_core::http::IMAGE_CACHE_DIR.join(key);
-                if let Some(asset) = crate::catalog::read_cover(&[path]) {
-                    inbox.send(Message::Cover(id, url, asset));
+        move |id, url| {
+            let inbox = inbox.clone();
+            tasks::spawn(async move {
+                let resolved = bindings::resolve_var(&url).unwrap_or_else(|_| url.clone());
+                if let Ok(key) = galgame_core::http::prepare_image(&resolved, None).await {
+                    let path = galgame_core::http::IMAGE_CACHE_DIR.join(key);
+                    if let Some(asset) = crate::catalog::read_cover(&[path]) {
+                        inbox.send(Message::Cover(id, url, asset));
+                    }
                 }
-            }
-        });
+            });
+        }
     }
 }
 

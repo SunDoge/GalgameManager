@@ -28,7 +28,13 @@
 
 ## Plico 桌面预览
 
-原生 Plico 界面的试用方法见 [Plico 桌面预览](./src-plico/README.md)。
+在仓库根目录启动 Plico 演示版：
+
+```sh
+cargo run --locked --manifest-path src-plico/Cargo.toml -- --demo
+```
+
+演示版会创建临时游戏库。要使用自己的游戏库，去掉 `-- --demo`。导入旧配置和使用独立配置目录的方法见 [Plico 桌面预览](./src-plico/README.md)。
 
 ## Screenshots
 

@@ -2,10 +2,18 @@
 
 原生桌面前端，与 Tauri 客户端共享游戏、插件、存档和同步的 Rust 服务。
 
-## 运行
+## 启动
+
+使用 Rust 和 Cargo，在仓库根目录运行以下任一命令。
 
 ```sh
+# 演示模式，使用临时游戏库
 cargo run --locked --manifest-path src-plico/Cargo.toml -- --demo
+
+# 正常启动
+cargo run --locked --manifest-path src-plico/Cargo.toml
+
+# 导入已有配置到新库
 cargo run --locked --manifest-path src-plico/Cargo.toml -- --config /path/to/config.toml
 ```
 

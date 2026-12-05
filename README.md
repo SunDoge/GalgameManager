@@ -28,13 +28,15 @@
 
 ## Plico 桌面预览
 
-在仓库根目录启动 Plico 演示版：
+使用 Rust 和 Cargo 从 `feat/plico-desktop` 分支启动演示版：
 
 ```sh
+git clone --branch feat/plico-desktop https://github.com/SunDoge/GalgameManager.git
+cd GalgameManager
 cargo run --locked --manifest-path src-plico/Cargo.toml -- --demo
 ```
 
-演示版会创建临时游戏库。要使用自己的游戏库，去掉 `-- --demo`。导入旧配置和使用独立配置目录的方法见 [Plico 桌面预览](./src-plico/README.md)。
+已检出该分支时，直接在仓库根目录执行 `cargo run` 那一行。演示模式使用临时游戏库。正常启动、导入配置和指定独立游戏库的完整命令见 [Plico 桌面预览](./src-plico/README.md)。
 
 ## Screenshots
 

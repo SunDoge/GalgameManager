@@ -29,6 +29,18 @@ A cross-platform game launcher based on Tauri + SolidJS, designed for managing, 
     nix run github:lxl66566/GalgameManager
     ```
 
+## Plico desktop preview
+
+Use Rust and Cargo to run the demo from the `feat/plico-desktop` branch:
+
+```sh
+git clone --branch feat/plico-desktop https://github.com/SunDoge/GalgameManager.git
+cd GalgameManager
+cargo run --locked --manifest-path src-plico/Cargo.toml -- --demo
+```
+
+The demo uses a temporary game library. Run the same command without `-- --demo` to open your own library. See the [Plico desktop guide](../src-plico/README.md) for profile and configuration import commands.
+
 ## Screenshots
 
 ![Main Interface](../assets/main.png)

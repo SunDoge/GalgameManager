@@ -13,8 +13,8 @@ cargo run --locked --manifest-path src-plico/Cargo.toml -- --demo
 # 正常启动
 cargo run --locked --manifest-path src-plico/Cargo.toml
 
-# 导入已有配置到新库
-cargo run --locked --manifest-path src-plico/Cargo.toml -- --config /path/to/config.toml
+# 导入已有配置到一个新的独立游戏库
+cargo run --locked --manifest-path src-plico/Cargo.toml -- --profile ./my-library --config /path/to/config.toml
 ```
 
 `--demo` 会创建一次性游戏库。八个虚构游戏有独立封面、游玩历史和存档。点击封面会运行一个约三秒的测试程序，测试程序更新自己的存档，退出后用正常流程写入游玩时长。第一款游戏还会触发执行命令插件。存档同步指向同一临时目录里的本地存储。

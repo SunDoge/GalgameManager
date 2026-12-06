@@ -159,6 +159,10 @@ impl Manager {
         self.load_plugin_state();
     }
 
+    pub fn isolate_demo_thumbnails(&mut self) {
+        self.cover_cache.isolate_sources();
+    }
+
     pub fn connect_tray(&mut self, client: plico_desktop::desktop::DesktopClient) {
         self.tray = Some(client);
     }

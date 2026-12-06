@@ -70,6 +70,9 @@ fn main() -> Result<(), Error> {
         backend::Backend::start(root.clone(), import.as_deref(), seed).context(BackendSnafu)?;
     let catalog = backend.catalog().context(BackendSnafu)?;
     let mut view = ui::Manager::new(catalog, Some(&root.join("config.toml")));
+    if demo {
+        view.isolate_demo_thumbnails();
+    }
     view.connect(backend);
     let title = if demo {
         format!("GalgameManager · Demo ({demo_games})")

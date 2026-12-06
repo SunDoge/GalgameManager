@@ -1,10 +1,5 @@
 //! Local, disposable game library. The fixture processes never start a real game.
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-    time::Duration,
-};
+use std::{fs, io, path::Path, time::Duration};
 
 use chrono::{DateTime, Datelike, Days, TimeDelta, Utc};
 use galgame_core::{
@@ -25,7 +20,8 @@ const COVERS: [&[u8]; 8] = [
 
 pub const DEFAULT_GAME_COUNT: u32 = 2048;
 
-const COVER_VARIANTS: usize = 4;
+include!(concat!(env!("OUT_DIR"), "/demo_covers.rs"));
+
 const FIXTURE_PROGRAM: &str = "galgame-demo-game";
 
 pub fn is_game_process() -> bool {
@@ -59,27 +55,13 @@ pub fn seed(root: &Path, executable: &Path, count: u32) -> io::Result<Config> {
     };
     let now = Utc::now();
     let mut samples = crate::ui::sample_catalog().games.into_iter();
-    let mut large_covers: [[Option<Vec<u8>>; COVER_VARIANTS]; COVERS.len()] = Default::default();
+    let covers = prepare_covers(root, count as usize)?;
     for id in 0..count {
         let sample = samples.next().unwrap_or_else(|| generated_game(id, now));
         let room = root.join("games").join(id.to_string());
         let saves = room.join("save");
         fs::create_dir_all(&saves)?;
         fs::write(saves.join("progress.txt"), "Chapter 1 — demo game\n")?;
-        let cover = room.join("cover.jpg");
-        let slot = id as usize % COVERS.len();
-        if id < COVERS.len() as u32 {
-            fs::write(&cover, COVERS[slot])?;
-        } else {
-            let variant = (id as usize / COVERS.len() - 1) % COVER_VARIANTS;
-            let large_cover = match &mut large_covers[slot][variant] {
-                Some(cover) => cover,
-                vacant => {
-                    vacant.insert(upscale_cover(COVERS[slot], variant).map_err(io::Error::other)?)
-                },
-            };
-            write_distinct_cover(&cover, large_cover, id)?;
-        }
         let fixture = room.join(&filename);
         #[cfg(unix)]
         std::os::unix::fs::symlink(executable, &fixture)?;
@@ -104,7 +86,7 @@ pub fn seed(root: &Path, executable: &Path, count: u32) -> io::Result<Config> {
             name: sample.name,
             added_time: now,
             excutable_path: Some(fixture.display().to_string()),
-            image_url: Some(cover.display().to_string()),
+            image_url: Some(covers[cover_index(id as usize)].clone()),
             save_paths: vec![saves.display().to_string()],
             use_time: TimeDelta::seconds(sample.use_time.0),
             last_played_time: sample
@@ -117,6 +99,30 @@ pub fn seed(root: &Path, executable: &Path, count: u32) -> io::Result<Config> {
         });
     }
     Ok(config)
+}
+
+fn cover_index(index: usize) -> usize {
+    if index < COVERS.len() {
+        index
+    } else {
+        COVERS.len() + (index - COVERS.len()) % (LARGE_COVERS.len() * COVERS.len())
+    }
+}
+
+fn prepare_covers(root: &Path, count: usize) -> io::Result<Vec<String>> {
+    let directory = root.join("covers");
+    fs::create_dir_all(&directory)?;
+    COVERS
+        .into_iter()
+        .chain(LARGE_COVERS.into_iter().flatten())
+        .take(count)
+        .enumerate()
+        .map(|(index, bytes)| {
+            let path = directory.join(format!("{index}.jpg"));
+            fs::write(&path, bytes)?;
+            Ok(path.display().to_string())
+        })
+        .collect()
 }
 
 fn generated_game(id: u32, now: DateTime<Utc>) -> crate::catalog::Game {
@@ -142,34 +148,6 @@ fn generated_game(id: u32, now: DateTime<Utc>) -> crate::catalog::Game {
     }
 }
 
-fn upscale_cover(source: &[u8], variant: usize) -> image::ImageResult<Vec<u8>> {
-    use image::{ImageFormat, codecs::jpeg::JpegEncoder, imageops::FilterType};
-    let image = image::load_from_memory_with_format(source, ImageFormat::Jpeg)?;
-    // Crop once per variant so adjacent pages vary without encoding every entry.
-    let (width, height) = (image.width(), image.height());
-    let image = match variant {
-        1 => image.crop_imm(0, 0, width * 3 / 4, height * 3 / 4),
-        2 => image.crop_imm(width / 4, height / 4, width * 3 / 4, height * 3 / 4),
-        3 => image.crop_imm(width / 8, height / 8, width * 3 / 4, height * 3 / 4),
-        _ => image,
-    };
-    let image = image
-        .resize_exact(1536, 2048, FilterType::Triangle)
-        .into_rgb8();
-    let mut output = Vec::new();
-    JpegEncoder::new_with_quality(&mut output, 88).encode_image(&image)?;
-    Ok(output)
-}
-
-fn write_distinct_cover(path: &Path, source: &[u8], id: u32) -> io::Result<()> {
-    let mut file = fs::File::create(path)?;
-    // A valid JPEG comment gives each game a cold cache key without re-encoding the artwork.
-    file.write_all(&source[..2])?;
-    file.write_all(&[0xff, 0xfe, 0x00, 0x06])?;
-    file.write_all(&id.to_be_bytes())?;
-    file.write_all(&source[2..])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,17 +157,19 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("launcher");
         fs::write(&executable, b"fixture").unwrap();
-        let config = seed(root.path(), &executable, 9).unwrap();
+        let config = seed(root.path(), &executable, 41).unwrap();
 
-        assert_eq!(config.games.len(), 9);
+        assert_eq!(config.games.len(), 41);
         assert_eq!(config.games[0].name, "星海来信");
         let last = &config.games[8];
         assert_eq!(last.id, 8);
         assert_eq!(last.daily_playtime.len(), 12);
         let path = last.image_url.as_deref().unwrap();
-        assert_eq!(image::image_dimensions(path).unwrap(), (1536, 2048));
-        assert_eq!(&fs::read(path).unwrap()[2..10], &[
-            0xff, 0xfe, 0, 6, 0, 0, 0, 8
-        ]);
+        assert_eq!(fs::read(path).unwrap(), LARGE_COVERS[0][0]);
+        assert_eq!(config.games[40].image_url, last.image_url);
+        assert_eq!(
+            fs::read_dir(root.path().join("covers")).unwrap().count(),
+            40
+        );
     }
 }

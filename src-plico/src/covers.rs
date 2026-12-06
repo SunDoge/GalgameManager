@@ -64,7 +64,11 @@ impl Cover {
         self.0.id
     }
 
-    fn load(&self, mut cache: Option<&mut ThumbnailCache>) -> Option<Picture> {
+    fn load(
+        &self,
+        mut cache: Option<&mut ThumbnailCache>,
+        isolate_sources: bool,
+    ) -> Option<Picture> {
         let file = File::open(&self.0.path).ok()?;
         let metadata = file.metadata().ok()?;
         let stamp = metadata.modified().ok().map(|modified| FileStamp {
@@ -94,8 +98,13 @@ impl Cover {
             return Some(Picture::Vector(ImageAsset::from_bytes(&bytes)));
         }
 
-        // Identical sources share one thumbnail even across paths and launches.
-        let key = hex::encode(Sha256::digest(&bytes));
+        let mut hash = Sha256::new();
+        hash.update(&bytes);
+        // Demo games share JPEG templates but exercise a cold decode independently.
+        if isolate_sources {
+            hash.update(self.id().to_le_bytes());
+        }
+        let key = hex::encode(hash.finalize());
         *self.0.raster_key.lock().unwrap() = stamp.map(|stamp| (stamp, key.clone()));
         if let Some(bitmap) = cache.as_mut().and_then(|cache| cache.get(&key)) {
             return Some(Picture::Raster(bitmap));
@@ -124,6 +133,7 @@ pub(crate) struct CoverCache {
     pending: HashSet<u64>,
     worker: Option<Worker>,
     disk_root: Option<PathBuf>,
+    isolate_sources: bool,
 }
 
 impl CoverCache {
@@ -133,7 +143,12 @@ impl CoverCache {
             pending: HashSet::new(),
             worker: None,
             disk_root,
+            isolate_sources: false,
         }
+    }
+
+    pub(crate) fn isolate_sources(&mut self) {
+        self.isolate_sources = true;
     }
 
     pub(crate) fn start(&mut self, wake: WakeCallback) {
@@ -152,12 +167,13 @@ impl CoverCache {
         let (requests, jobs) = mpsc::channel::<Cover>();
         let (updates, results) = mpsc::channel();
         let disk_root = self.disk_root.take();
+        let isolate_sources = self.isolate_sources;
         std::thread::spawn(move || {
             let mut disk = disk_root.and_then(|path| ThumbnailCache::open(&path).ok());
             for cover in jobs {
                 before_load();
                 if updates
-                    .send((cover.id(), cover.load(disk.as_mut())))
+                    .send((cover.id(), cover.load(disk.as_mut(), isolate_sources)))
                     .is_err()
                 {
                     break;
@@ -216,7 +232,7 @@ mod tests {
         let mut cache = ThumbnailCache::open(profile.path()).unwrap();
         let initial = Cover::find(&[first]).unwrap();
         assert!(matches!(
-            initial.load(Some(&mut cache)),
+            initial.load(Some(&mut cache), false),
             Some(Picture::Raster(_))
         ));
         let key = hex::encode(Sha256::digest(bytes));
@@ -226,16 +242,32 @@ mod tests {
 
         let mut cache = ThumbnailCache::open(profile.path()).unwrap();
         let same_content = Cover::find(std::slice::from_ref(&second)).unwrap();
-        let Some(Picture::Raster(hit)) = same_content.load(Some(&mut cache)) else {
+        let Some(Picture::Raster(hit)) = same_content.load(Some(&mut cache), false) else {
             panic!("expected cached pixels");
         };
         assert_eq!(hit, marker);
 
         std::fs::write(&second, include_bytes!("../assets/demo/cover-1.jpg")).unwrap();
-        let Some(Picture::Raster(replacement)) = same_content.load(Some(&mut cache)) else {
+        let Some(Picture::Raster(replacement)) = same_content.load(Some(&mut cache), false) else {
             panic!("expected a thumbnail from the replacement");
         };
         assert_ne!(replacement, marker);
+    }
+
+    #[test]
+    fn demo_covers_have_independent_disk_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cover.jpg");
+        std::fs::write(&path, include_bytes!("../assets/demo/cover-0.jpg")).unwrap();
+        let directory = root.path().join(format!("covers-rgba-{MAX_SIDE}-v1"));
+        let mut cache = ThumbnailCache::open(root.path()).unwrap();
+        let first = Cover::find(std::slice::from_ref(&path)).unwrap();
+        let second = Cover::find(&[path]).unwrap();
+        assert!(first.load(Some(&mut cache), true).is_some());
+        assert!(first.load(Some(&mut cache), true).is_some());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        assert!(second.load(Some(&mut cache), true).is_some());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
     }
 
     #[test]

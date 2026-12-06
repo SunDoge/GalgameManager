@@ -22,10 +22,13 @@ plico = { git = "https://github.com/SunDoge/plico", rev = "aa7eda2422729e3160b64
 plico-platform = { git = "https://github.com/SunDoge/plico", rev = "aa7eda2422729e3160b64d9787a9f07584c03b19" }
 plico-desktop = { git = "https://github.com/SunDoge/plico", rev = "aa7eda2422729e3160b64d9787a9f07584c03b19", features = ["desktop-integration"] }
 plico-renderer = { git = "https://github.com/SunDoge/plico", rev = "aa7eda2422729e3160b64d9787a9f07584c03b19" }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 snafu = "0.9"
+
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [dev-dependencies]
 toml = "1"

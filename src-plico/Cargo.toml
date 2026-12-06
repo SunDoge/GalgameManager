@@ -18,10 +18,10 @@ machine-uid = "0.6"
 indexmap = { version = "2", features = ["serde"] }
 lru = "0.19"
 easy_strfmt = { path = "../src-tauri/easy_strfmt", features = ["indexmap"] }
-plico = { git = "https://github.com/SunDoge/plico", rev = "aa7eda2422729e3160b64d9787a9f07584c03b19" }
-plico-platform = { git = "https://github.com/SunDoge/plico", rev = "aa7eda2422729e3160b64d9787a9f07584c03b19" }
-plico-desktop = { git = "https://github.com/SunDoge/plico", rev = "aa7eda2422729e3160b64d9787a9f07584c03b19", features = ["desktop-integration"] }
-plico-renderer = { git = "https://github.com/SunDoge/plico", rev = "aa7eda2422729e3160b64d9787a9f07584c03b19" }
+plico = { git = "https://github.com/SunDoge/plico", rev = "38febe51ed1f95d17475994363a73ad1a1ee66a5" }
+plico-platform = { git = "https://github.com/SunDoge/plico", rev = "38febe51ed1f95d17475994363a73ad1a1ee66a5" }
+plico-desktop = { git = "https://github.com/SunDoge/plico", rev = "38febe51ed1f95d17475994363a73ad1a1ee66a5", features = ["desktop-integration"] }
+plico-renderer = { git = "https://github.com/SunDoge/plico", rev = "38febe51ed1f95d17475994363a73ad1a1ee66a5" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"

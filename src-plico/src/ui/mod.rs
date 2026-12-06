@@ -1,24 +1,28 @@
 mod dialogs;
 mod library;
 mod pages;
+mod plugin_editor;
 mod settings_options;
 mod storage;
 
-use crate::{
-    backend::{Backend, Message, SaveAction},
-    catalog::{self, Catalog, Game},
-    icons,
-};
-use plico::{
-    ImageAsset, ModalState, Theme,
-    prelude::*,
-    widgets::{Toast, ToastHost, ToastKind},
-};
-use plico_desktop::{HostView, WakeCallback};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::mpsc,
+};
+
+use plico::{
+    ModalState, Theme,
+    prelude::*,
+    widgets::{Toast, ToastHost, ToastKind},
+};
+use plico_desktop::{HostView, WakeCallback};
+
+use crate::{
+    backend::{Backend, Message, SaveAction},
+    catalog::{self, Catalog, Game},
+    covers::{Cover, CoverCache, Picture},
+    icons,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -30,7 +34,7 @@ enum Page {
     Settings,
 }
 
-struct CoverUpdate(u32, Option<String>, ImageAsset);
+struct CoverUpdate(u32, Option<String>, Cover);
 
 struct CoverJob {
     id: u32,
@@ -44,16 +48,19 @@ pub struct Manager {
     dark: bool,
     chinese: bool,
     sort: usize,
+    library_order: library::LibraryOrder,
     settings_tab: usize,
     stat_range: usize,
     stat_date: Option<chrono::NaiveDate>,
     stat_game: Option<u32>,
-    stat_hover_game: Option<u32>,
     stat_game_picker: PopoverState,
+    stat_period: Option<pages::StatisticsPeriod>,
     plugin_enabled: [bool; 8],
     expanded_plugin: Option<usize>,
+    plugin_defaults: Option<plugin_editor::PluginDraft>,
     dialog: dialogs::Dialog,
     modal: ModalState,
+    cover_cache: CoverCache,
     cover_updates: mpsc::Receiver<CoverUpdate>,
     cover_tx: Option<mpsc::Sender<CoverUpdate>>,
     cover_jobs: Vec<CoverJob>,
@@ -69,7 +76,9 @@ pub struct Manager {
     confirm_archive: Option<SaveAction>,
     rename_archive: Option<dialogs::RenameArchive>,
     steam_games: Option<Vec<galgame_core::steam::SteamGameEntry>>,
+    steam_covers: HashMap<u32, Option<Cover>>,
     storage_editor: Option<storage::StorageEditor>,
+    device_editor: Option<pages::DeviceEditor>,
     file_effects: plico_platform::effect::EffectQueue,
     picker: Option<(plico_platform::effect::EffectId, dialogs::Picker)>,
     cover_request: u64,
@@ -106,16 +115,21 @@ impl Manager {
             dark,
             chinese,
             sort: 0,
+            library_order: library::LibraryOrder::default(),
             settings_tab: 0,
             stat_range: 1,
             stat_date,
             stat_game: None,
-            stat_hover_game: None,
             stat_game_picker: PopoverState::default(),
+            stat_period: None,
             plugin_enabled: [true; 8],
             expanded_plugin: None,
+            plugin_defaults: None,
             dialog: Default::default(),
             modal: Default::default(),
+            cover_cache: CoverCache::new(
+                config.and_then(Path::parent).map(|path| path.join("cache")),
+            ),
             cover_updates,
             cover_tx: Some(cover_tx),
             cover_jobs,
@@ -127,13 +141,16 @@ impl Manager {
             confirm_archive: None,
             rename_archive: None,
             steam_games: None,
+            steam_covers: HashMap::new(),
             storage_editor: None,
+            device_editor: None,
             file_effects: Default::default(),
             picker: None,
             cover_request: 0,
             pending_launch: Default::default(),
         }
     }
+
     pub fn connect(&mut self, backend: Backend) {
         self.storage_editor = Some(storage::StorageEditor::new(
             galgame_core::db::CONFIG.lock().settings.storage.clone(),
@@ -189,6 +206,15 @@ impl Manager {
                     self.chinese = !next.settings.appearance.language.starts_with("en");
                 }
                 self.catalog = next;
+                self.library_order.invalidate();
+                self.stat_period = None;
+                if self
+                    .device_editor
+                    .as_ref()
+                    .is_some_and(|editor| !editor.is_dirty())
+                {
+                    self.device_editor = None;
+                }
                 self.load_plugin_state();
             },
             Err(error) => self.notify_error(error.to_string()),
@@ -421,6 +447,7 @@ impl HostView for Manager {
     }
 
     fn set_wake_callback(&mut self, wake: WakeCallback) {
+        self.cover_cache.start(wake.clone());
         if let Some(backend) = &self.backend {
             backend.register_wake(wake.clone());
         }
@@ -434,7 +461,7 @@ impl HostView for Manager {
         let request_cover = self.backend.as_ref().map(Backend::cover_requester);
         std::thread::spawn(move || {
             for CoverJob { id, url, paths } in jobs {
-                if let Some(asset) = catalog::read_cover(&paths) {
+                if let Some(asset) = Cover::find(&paths) {
                     if tx.send(CoverUpdate(id, url, asset)).is_err() {
                         break;
                     }
@@ -459,7 +486,7 @@ impl HostView for Manager {
                 }
             }
         }
-        let mut changed = false;
+        let mut changed = self.cover_cache.poll();
         for CoverUpdate(id, url, asset) in self.cover_updates.try_iter() {
             if let Some(game) = self
                 .catalog
@@ -510,6 +537,9 @@ impl HostView for Manager {
                     self.notify(text, kind);
                 },
                 Message::Steam(games) => self.steam_games = Some(games),
+                Message::SteamCover(appid, cover) => {
+                    self.steam_covers.insert(appid, cover);
+                },
                 Message::Cover(id, url, asset) => {
                     if let Some(game) = self
                         .catalog

@@ -99,8 +99,13 @@ fn disposable_library_launches_saves_syncs_and_restores() {
                 bindings::extract(host.clone(), 1, compressed).await?;
                 assert_eq!(fs::read_to_string(&save_file)?, "chapter 2");
 
+                let added = chrono::DateTime::from_timestamp(1_000_000, 0).unwrap();
                 bindings::edit_game(&host, GameEdit {
                     playtime_minutes: None,
+                    dates: bindings::GameEditDates {
+                        added: Some(added),
+                        last_played: Some(None),
+                    },
                     id: Some(1),
                     name: "Renamed".into(),
                     executable: game.excutable_path,
@@ -112,6 +117,8 @@ fn disposable_library_launches_saves_syncs_and_restores() {
                 let renamed = bindings::get_config()?.games.remove(0);
                 assert_eq!(renamed.name, "Renamed");
                 assert_eq!(renamed.use_time, game.use_time);
+                assert_eq!(renamed.added_time, added);
+                assert!(renamed.last_played_time.is_none());
                 assert_eq!(renamed.plugins.len(), 1);
                 assert!(matches!(
                     bindings::upload_config(host.clone(), true).await?,
@@ -134,7 +141,16 @@ fn disposable_library_launches_saves_syncs_and_restores() {
                     updated.use_time - renamed.use_time,
                     chrono::TimeDelta::seconds(30)
                 );
-                bindings::set_daily_playtime(&host, 1, day, 0)?;
+                let next_day = day.succ_opt().unwrap();
+                bindings::set_daily_playtimes(&host, 1, [(day, 0), (next_day, 75)].into())?;
+                let updated = bindings::get_config()?.games.remove(0);
+                assert!(!updated.daily_playtime.contains_key("2000-01-02"));
+                assert_eq!(updated.daily_playtime["2000-01-03"], 75);
+                assert_eq!(
+                    updated.use_time - renamed.use_time,
+                    chrono::TimeDelta::seconds(75)
+                );
+                bindings::set_daily_playtime(&host, 1, next_day, 0)?;
                 assert_eq!(bindings::get_config()?.games[0].use_time, renamed.use_time);
                 bindings::clear_all_daily_playtime(host.clone())?;
                 let stats_cleared = bindings::get_config()?.games.remove(0);

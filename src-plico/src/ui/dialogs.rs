@@ -1,4 +1,14 @@
-use super::*;
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
+
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
+
+use super::{
+    plugin_editor::{self, PluginDraft, PluginKind},
+    *,
+};
 
 #[derive(Default)]
 pub(super) enum Dialog {
@@ -7,25 +17,14 @@ pub(super) enum Dialog {
     Edit(Edit),
     Saves(u32),
     RemoveGame(u32),
-    DailyStats {
-        id: u32,
-        date: String,
-        seconds: u32,
-    },
+    DailyStats(DailyStats),
     ClearDailyStats,
-    PluginDefaults {
-        plugin: &'static str,
-        title: &'static str,
-        json: String,
-    },
     ForceSync {
         upload: bool,
     },
 
-    Steam,
-    Device {
-        name: String,
-        variables: String,
+    Steam {
+        query: String,
     },
 }
 
@@ -35,13 +34,43 @@ pub(super) struct Edit {
     name: String,
     exe: String,
     image: String,
-    save_paths: String,
-    plugins: String,
-    original_plugins: String,
+    save_paths: Vec<String>,
+    plugins: Vec<PluginDraft>,
+    original_plugins: Vec<galgame_core::plugin::PluginInstance>,
+    expanded_plugin: Option<usize>,
+    added_time: String,
+    last_played_time: String,
+    initial_added_time: String,
+    initial_last_played_time: String,
     playtime_minutes: u32,
     initial_minutes: u32,
-    show_plugins: bool,
     pending_cover: Option<(u64, String, String)>,
+}
+
+pub(super) struct DailyStats {
+    id: u32,
+    original: BTreeMap<NaiveDate, u32>,
+    entries: BTreeMap<NaiveDate, u32>,
+    new_date: String,
+    date_picker: PopoverState,
+    reveal: Option<NaiveDate>,
+}
+
+impl DailyStats {
+    fn changes(&self) -> BTreeMap<NaiveDate, u32> {
+        let mut changes = BTreeMap::new();
+        for (&date, &seconds) in &self.entries {
+            if seconds != self.original.get(&date).copied().unwrap_or_default() {
+                changes.insert(date, seconds);
+            }
+        }
+        for &date in self.original.keys() {
+            if !self.entries.contains_key(&date) {
+                changes.insert(date, 0);
+            }
+        }
+        changes
+    }
 }
 
 pub(super) struct RenameArchive {
@@ -55,6 +84,7 @@ pub(super) enum Picker {
     Cover,
     Executable,
     SaveDirectory,
+    SaveFile,
 }
 
 enum ArchiveAction {
@@ -68,16 +98,29 @@ impl Manager {
         let initial_minutes = game.map_or(0, |game| {
             u32::try_from(game.use_time.0.max(0) / 60).unwrap_or(u32::MAX)
         });
-        let plugins = id
-            .filter(|_| self.backend.is_some())
-            .and_then(|id| {
-                let config = galgame_core::db::CONFIG.lock();
+        let plugins = if self.backend.is_some() {
+            let config = galgame_core::db::CONFIG.lock();
+            if let Some(id) = id {
                 config
                     .get_game_by_id(id)
-                    .ok()
-                    .and_then(|game| serde_json::to_string_pretty(&game.plugins).ok())
-            })
-            .unwrap_or_else(|| "[]".into());
+                    .map(|game| game.plugins.clone())
+                    .unwrap_or_default()
+            } else {
+                config.plugin_metadatas.defaults_for_new_game()
+            }
+        } else {
+            Vec::new()
+        };
+        let added_time = game
+            .and_then(|g| g.added_time)
+            .map(format_edit_date)
+            .unwrap_or_default();
+        let last_played_time = game
+            .and_then(|g| g.last_played_time.as_deref())
+            .and_then(|date| date.parse::<DateTime<Utc>>().ok())
+            .map(format_edit_date)
+            .unwrap_or_default();
+        self.status = None;
         self.dialog = Dialog::Edit(Edit {
             id,
             name: game.map(|g| g.name.clone()).unwrap_or_default(),
@@ -85,12 +128,16 @@ impl Manager {
                 .and_then(|g| g.excutable_path.clone())
                 .unwrap_or_default(),
             image: game.and_then(|g| g.image_url.clone()).unwrap_or_default(),
-            save_paths: game.map(|g| g.save_paths.join("\n")).unwrap_or_default(),
+            save_paths: game.map(|g| g.save_paths.clone()).unwrap_or_default(),
             original_plugins: plugins.clone(),
-            plugins,
+            plugins: plugins.into_iter().map(PluginDraft::new).collect(),
+            expanded_plugin: None,
+            initial_added_time: added_time.clone(),
+            initial_last_played_time: last_played_time.clone(),
+            added_time,
+            last_played_time,
             playtime_minutes: initial_minutes,
             initial_minutes,
-            show_plugins: false,
             pending_cover: None,
         });
         self.modal.open();
@@ -125,17 +172,27 @@ impl Manager {
         }
     }
 
-    pub(super) fn open_daily_stats(&mut self, id: u32, date: chrono::NaiveDate) {
-        let date = date.to_string();
-        let seconds = self
+    pub(super) fn open_daily_stats(&mut self, id: u32, date: NaiveDate) {
+        let original: BTreeMap<_, _> = self
             .catalog
             .games
             .iter()
             .find(|game| game.id == id)
-            .and_then(|game| game.daily_playtime.get(&date))
-            .copied()
-            .unwrap_or_default();
-        self.dialog = Dialog::DailyStats { id, date, seconds };
+            .into_iter()
+            .flat_map(|game| &game.daily_playtime)
+            .filter_map(|(date, &seconds)| Some((date.parse::<NaiveDate>().ok()?, seconds)))
+            .collect();
+        let entries = original.clone();
+        let reveal = entries.contains_key(&date).then_some(date);
+        self.status = None;
+        self.dialog = Dialog::DailyStats(DailyStats {
+            id,
+            original,
+            entries,
+            new_date: self.catalog.settings.launch.logical_today().to_string(),
+            date_picker: PopoverState::default(),
+            reveal,
+        });
         self.modal.open();
     }
 
@@ -153,22 +210,13 @@ impl Manager {
     pub(super) fn open_steam(&mut self) {
         if let Some(backend) = &self.backend {
             self.steam_games = None;
-            self.dialog = Dialog::Steam;
+            self.status = None;
+            self.dialog = Dialog::Steam {
+                query: String::new(),
+            };
             self.modal.open();
             backend.list_steam();
         }
-    }
-
-    pub(super) fn open_device(&mut self) {
-        let config = galgame_core::db::CONFIG.lock();
-        let device = config.get_device();
-        self.dialog = Dialog::Device {
-            name: device.map(|d| d.name.clone()).unwrap_or_default(),
-            variables: device
-                .and_then(|d| serde_json::to_string_pretty(&d.variables).ok())
-                .unwrap_or_else(|| "{}".into()),
-        };
-        self.modal.open();
     }
 
     fn pick_path(&mut self, picker: Picker) {
@@ -186,7 +234,7 @@ impl Manager {
                 }],
                 ..Default::default()
             }),
-            Picker::Executable => EffectPayload::DialogOpen(Default::default()),
+            Picker::Executable | Picker::SaveFile => EffectPayload::DialogOpen(Default::default()),
             Picker::SaveDirectory => EffectPayload::DialogPickDirectory(Default::default()),
         };
         self.picker = Some((self.file_effects.push(effect), picker));
@@ -207,12 +255,9 @@ impl Manager {
                 match picker {
                     Picker::Cover => edit.image = path,
                     Picker::Executable => edit.exe = path,
-                    Picker::SaveDirectory => {
-                        if !edit.save_paths.lines().any(|saved| saved == path) {
-                            if !edit.save_paths.is_empty() {
-                                edit.save_paths.push('\n');
-                            }
-                            edit.save_paths.push_str(&path);
+                    Picker::SaveDirectory | Picker::SaveFile => {
+                        if !edit.save_paths.contains(&path) {
+                            edit.save_paths.push(path);
                         }
                     },
                 }
@@ -243,90 +288,103 @@ impl Manager {
                 let title = edit.id.map(|id| format!("{} (ID = {id})", tr(zh, "编辑游戏", "Edit game")))
                     .unwrap_or_else(|| tr(zh, "添加游戏", "Add game").into());
                 let game = edit.id.and_then(|id| self.catalog.games.iter().find(|game| game.id == id));
+                let body_height = (cx.viewport_size()[1] - 200.).max(110.);
                 modal(cx, &mut self.modal).width(width).title(title) + |cx| {
                     column(cx).width_percent(100.).gap(14.) + |cx| {
-                        row(cx).width_percent(100.).gap(16.) + |cx| {
-                            if width >= 450. {
-                                column(cx).width(132.).radius(8.).clip(true) + |cx| {
-                                    if let Some(game) = game {
-                                        library::cover(cx, game, 132., 192.);
-                                    } else {
-                                        library::cover(cx, &Game::default(), 132., 192.);
-                                    }
-                                };
-                            }
-                            column(cx).width(0.).grow(1.).gap(10.) + |cx| {
-                                field(cx, tr(zh, "游戏名称", "Game name"), &mut edit.name);
-                                if path_field(cx, tr(zh, "封面图片", "Cover image"), &mut edit.image) {
-                                    picker_request = Some(Picker::Cover);
-                                }
-                                if let Some(backend) = &self.backend
-                                    && icon_text_button(
-                                        cx,
-                                        &icons::SEARCH,
-                                        if edit.pending_cover.is_some() {
-                                            tr(zh, "取消查找封面", "Cancel cover search")
+                        scroll(cx).width_percent(100.).max_height(body_height).padding_right(12.).gap(14.) + |cx| {
+                            row(cx).width_percent(100.).align(Align::Start).gap(16.) + |cx| {
+                                if width >= 450. {
+                                    column(cx).width(132.).radius(8.).clip(true) + |cx| {
+                                        if let Some(game) = game {
+                                            library::cover(cx, game, &mut self.cover_cache, 132., 192.);
                                         } else {
-                                            tr(zh, "从 VNDB 查找封面", "Find cover on VNDB")
-                                        },
-                                        ButtonTone::Default,
-                                        edit.name.trim().is_empty() && edit.pending_cover.is_none(),
-                                    )
-                                    && edit.pending_cover.take().is_none()
-                                {
-                                    self.cover_request = self.cover_request.wrapping_add(1);
-                                    let id = self.cover_request;
-                                    edit.pending_cover =
-                                        Some((id, edit.name.clone(), edit.image.clone()));
-                                    backend.search_cover(id, edit.name.clone());
+                                            library::cover(cx, &Game::default(), &mut self.cover_cache, 132., 192.);
+                                        }
+                                    };
                                 }
-                                if path_field(cx, tr(zh, "启动路径", "Executable"), &mut edit.exe) {
-                                    picker_request = Some(Picker::Executable);
-                                }
-                                let label = tr(zh, "存档路径", "Save paths");
-                                row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
-                                    text(cx, label).width(0.).grow(1.).font_size(12).weight(600);
-                                    if icon_text_button(
-                                        cx,
-                                        &icons::FOLDER_PLUS,
-                                        tr(zh, "添加目录", "Add folder"),
-                                        ButtonTone::Default,
-                                        false,
-                                    ) {
-                                        picker_request =
-                                            Some(Picker::SaveDirectory);
+                                column(cx).width(0.).grow(1.).gap(10.) + |cx| {
+                                    field(cx, tr(zh, "游戏名称", "Game name"), &mut edit.name);
+                                    if path_field(cx, tr(zh, "封面图片", "Cover image"), &mut edit.image) {
+                                        picker_request = Some(Picker::Cover);
+                                    }
+                                    if let Some(backend) = &self.backend
+                                        && icon_text_button(
+                                            cx,
+                                            &icons::SEARCH,
+                                            if edit.pending_cover.is_some() {
+                                                tr(zh, "取消查找封面", "Cancel cover search")
+                                            } else {
+                                                tr(zh, "从 VNDB 查找封面", "Find cover on VNDB")
+                                            },
+                                            ButtonTone::Default,
+                                            edit.name.trim().is_empty() && edit.pending_cover.is_none(),
+                                        )
+                                        && edit.pending_cover.take().is_none()
+                                    {
+                                        self.cover_request = self.cover_request.wrapping_add(1);
+                                        let id = self.cover_request;
+                                        edit.pending_cover =
+                                            Some((id, edit.name.clone(), edit.image.clone()));
+                                        backend.search_cover(id, edit.name.clone());
+                                    }
+                                    if path_field(cx, tr(zh, "启动路径", "Executable"), &mut edit.exe) {
+                                        picker_request = Some(Picker::Executable);
+                                    }
+                                    let label = tr(zh, "存档路径", "Save paths");
+                                    row(cx).width_percent(100.).align(Align::Center).gap(6.) + |cx| {
+                                        text(cx, label).width(0.).grow(1.).font_size(12).weight(600);
+                                        if dialog_icon_button(cx, &icons::FILE_ARCHIVE, tr(zh, "添加文件", "Add file"), Color::Info) {
+                                            picker_request = Some(Picker::SaveFile);
+                                        }
+                                        if dialog_icon_button(cx, &icons::FOLDER_PLUS, tr(zh, "添加目录", "Add folder"), Color::Info) {
+                                            picker_request = Some(Picker::SaveDirectory);
+                                        }
+                                        if dialog_icon_button(cx, &icons::CIRCLE_PLUS, tr(zh, "手动添加路径", "Enter path"), Color::Info) {
+                                            edit.save_paths.push(String::new());
+                                        }
+                                    };
+                                    let mut remove = None;
+                                    if !edit.save_paths.is_empty() {
+                                        let height = (edit.save_paths.len() as f32 * 38.).min(112.);
+                                        scroll(cx).width_percent(100.).height(height).gap(4.) + |cx| {
+                                            for (index, path) in edit.save_paths.iter_mut().enumerate() {
+                                                cx.keyed(index as u64, |cx| {
+                                                    row(cx).width_percent(100.).align(Align::Center).gap(6.) + |cx| {
+                                                        text_input_string(cx, label, path)
+                                                            .width(0.).grow(1.).height(CONTROL_H).placeholder(label);
+                                                        if dialog_icon_button(cx, &icons::TRASH, tr(zh, "移除路径", "Remove path"), Color::Danger) {
+                                                            remove = Some(index);
+                                                        }
+                                                    };
+                                                });
+                                            }
+                                        };
+                                    }
+                                    if let Some(index) = remove {
+                                        edit.save_paths.remove(index);
                                     }
                                 };
-                                text_area(cx, label, &mut edit.save_paths).width_percent(100.)
-                                    .height(68.);
                             };
+                            if edit.id.is_some() {
+                                row(cx).width_percent(100.).gap(10.) + |cx| {
+                                    column(cx).width(0.).grow(1.) + |cx| {
+                                        date_field(cx, zh, tr(zh, "添加时间", "Date added"), tr(zh, "选择添加日期", "Choose date added"), &mut edit.added_time);
+                                    };
+                                    column(cx).width(0.).grow(1.) + |cx| {
+                                        date_field(cx, zh, tr(zh, "最后游玩时间", "Last played"), tr(zh, "选择最后游玩日期", "Choose last played date"), &mut edit.last_played_time);
+                                    };
+                                };
+                                text(cx, tr(zh, "总游玩时长", "Total playtime")).font_size(12).weight(600);
+                                duration_fields(cx, zh, &mut edit.playtime_minutes, u32::MAX);
+                                text(cx, tr(zh, "每日记录可在统计页单独编辑。", "Daily records can be edited from Statistics."))
+                                    .width_percent(100.).font_size(11).color(Color::Muted);
+                            }
+                            if connected {
+                                game_plugins(cx, &mut edit.plugins, &mut edit.expanded_plugin, zh, self.dark);
+                            }
                         };
-                        if edit.id.is_some() {
-                            let label =
-                                tr(zh, "总游玩时长（分钟）", "Total playtime (minutes)");
-                            text(cx, label).font_size(12);
-                            let mut minutes = f64::from(edit.playtime_minutes);
-                            if number_input(cx, label, &mut minutes, 0., f64::from(u32::MAX), 1.) {
-                                edit.playtime_minutes = minutes as u32;
-                            }
-                        }
                         if let Some(status) = self.status.as_ref() {
-                            text(cx, status).width_percent(100.).font_size(12).ellipsis(true)
-                                .color(Color::Danger);
-                        }
-                        if connected && edit.id.is_some() {
-                            if icon_text_button(
-                                cx,
-                                &icons::PUZZLE,
-                                tr(zh, "游戏插件配置", "Game plugins"),
-                                ButtonTone::Default,
-                                false,
-                            ) {
-                                edit.show_plugins = !edit.show_plugins;
-                            }
-                            if edit.show_plugins {
-                                text_area(cx, "Plugin configuration (JSON)", &mut edit.plugins).width_percent(100.).height(86.);
-                            }
+                            text(cx, status).width_percent(100.).font_size(12).color(Color::Danger);
                         }
                         row(cx)
                             .width_percent(100.)
@@ -382,6 +440,7 @@ impl Manager {
             Dialog::Saves(id) => {
                 let id = *id;
                 let dark = self.dark;
+                let merged = self.archives.as_ref().map(|(_, local, remote)| merge_archives(local, remote));
                 modal(cx, &mut self.modal).width(width).title(tr(zh, "存档管理", "Manage saves")) + |cx| {
                     column(cx).width_percent(100.).min_height(240.).gap(12.) + |cx| {
                         row(cx)
@@ -396,6 +455,10 @@ impl Manager {
                                 {
                                     text(cx, &game.name).width(0.).grow(1.).font_size(15).weight(700)
                                         .ellipsis(true);
+                                }
+                                if let Some(merged) = &merged {
+                                    let count = if zh { format!("{} 个存档", merged.len()) } else { format!("{} backups", merged.len()) };
+                                    badge_colored(cx, &count, Color::Control, Color::Muted);
                                 }
                                 if icon_text_button(
                                     cx,
@@ -418,30 +481,33 @@ impl Manager {
                                         Some((id, ArchiveAction::Run(SaveAction::List)));
                                 }
                             };
-                        if let Some((_, local, remote)) = &self.archives {
+                        if let Some(merged) = &merged {
                             let has_remote =
                                 self.catalog.settings.storage.provider.selection() != 0;
-                            let merged = merge_archives(local, remote);
-                            scroll(cx).width_percent(100.).height(260.).gap(6.) + |cx| {
-                                if merged.is_empty() {
-                                    column(cx)
-                                        .width_percent(100.)
-                                        .padding_y(40.)
-                                        .align(Align::Center)
-                                        + |cx| {
-                                            text(cx, tr(zh, "没有存档备份", "No backups yet"))
-                                                .font_size(13)
-                                                .color(Color::Muted);
-                                        };
-                                }
-                                for (index, item) in merged.iter().enumerate() {
-                                    cx.keyed(index as u64, |cx| {
-                                        if let Some(action) = archive_row(cx, item, zh, dark, has_remote) {
-                                            archive_action = Some((id, action));
-                                        }
-                                    });
-                                }
-                            };
+                            if merged.is_empty() {
+                                column(cx).width_percent(100.).padding_y(40.).align(Align::Center) + |cx| {
+                                    text(cx, tr(zh, "没有存档备份", "No backups yet"))
+                                        .font_size(13).color(Color::Muted);
+                                };
+                            } else {
+                                let list_height = (merged.len() as f32 * 54.)
+                                    .min((cx.viewport_size()[1] * 0.55).clamp(200., 560.));
+                                virtual_list(cx, merged.len(), 54.)
+                                    .width_percent(100.)
+                                    .height(list_height)
+                                    .rows(
+                                        |index| {
+                                            let mut hasher = DefaultHasher::new();
+                                            merged[index].name.hash(&mut hasher);
+                                            hasher.finish()
+                                        },
+                                        |cx, index| {
+                                            if let Some(action) = archive_row(cx, &merged[index], zh, dark, has_remote) {
+                                                archive_action = Some((id, action));
+                                            }
+                                        },
+                                    );
+                            }
                         } else {
                             column(cx)
                                 .width_percent(100.)
@@ -497,7 +563,14 @@ impl Manager {
                                 self.rename_archive = None;
                             }
                         }
-                        if self.confirm_archive.is_some() {
+                        if let Some(action) = &self.confirm_archive {
+                            let (label, filename) = match action {
+                                SaveAction::Restore(name) => (tr(zh, "用此备份覆盖当前存档？", "Replace current saves with this backup?"), name.as_str()),
+                                SaveAction::DeleteLocal(name) => (tr(zh, "删除此本地备份？", "Delete this local backup?"), name.as_str()),
+                                SaveAction::DeleteRemote(name) => (tr(zh, "删除此远端备份？", "Delete this remote backup?"), name.as_str()),
+                                _ => (tr(zh, "确认操作？", "Confirm this action?"), ""),
+                            };
+                            let question = format!("{label} {filename}");
                             row(cx)
                                 .width_percent(100.)
                                 .padding(10.)
@@ -510,14 +583,7 @@ impl Manager {
                                     icon(cx, &icons::TRIANGLE_ALERT)
                                         .size(16., 16.)
                                         .color(Color::Warning);
-                                    text(
-                                        cx,
-                                        tr(
-                                            zh,
-                                            "确认覆盖当前存档或删除所选备份？",
-                                            "Confirm replacing current saves or deleting this backup?",
-                                        ),
-                                    )
+                                    text(cx, question)
                                     .width(0.)
                                     .grow(1.)
                                     .font_size(12);
@@ -540,48 +606,141 @@ impl Manager {
                     };
                 };
             },
-            Dialog::Steam => {
+            Dialog::Steam { query } => {
+                let list_height = (cx.viewport_size()[1] * 0.60).clamp(240., 580.);
                 modal(cx, &mut self.modal).width(width).title(tr(zh, "导入 Steam 游戏", "Import Steam games")) + |cx| {
-                    scroll(cx).width_percent(100.).height(280.).gap(8.)
-                        + |cx| match &self.steam_games {
-                            None => {
-                                text(cx, tr(zh, "扫描中…", "Scanning library…"));
-                            },
+                    column(cx).width_percent(100.).gap(10.) + |cx| {
+                        match &self.steam_games {
+                            None => { text(cx, tr(zh, "扫描中…", "Scanning library…")); },
                             Some(games) if games.is_empty() => {
                                 text(cx, tr(zh, "没有可导入的游戏", "No games available to import"));
                             },
                             Some(games) => {
-                                for game in games {
-                                    cx.keyed(u64::from(game.appid), |cx| {
-                                        row(cx).width_percent(100.).gap(8.).align(Align::Center) + |cx| {
-                                            text(cx, &game.name).width(0.).grow(1.).ellipsis(true);
-                                            if button(cx).text(tr(zh, "导入", "Import")).clicked()
-                                                && let Some(backend) = &self.backend
-                                            {
-                                                match backend.import_steam(game.clone()) {
-                                                    Ok(()) => close = true,
-                                                    Err(error) => {
-                                                        self.status = Some(error.to_string())
-                                                    },
+                                let label = tr(zh, "搜索 Steam 游戏", "Search Steam games");
+                                let changed = text_input_string(cx, label, query).width_percent(100.)
+                                    .height(CONTROL_H).placeholder(label).response().changed();
+                                let needle = query.trim().to_lowercase();
+                                let filtered: Vec<_> = games.iter()
+                                    .filter(|game| game.name.to_lowercase().contains(&needle))
+                                    .collect();
+                                let count = if needle.is_empty() { games.len().to_string() } else { format!("{} / {}", filtered.len(), games.len()) };
+                                text(cx, format!("{count} {}", tr(zh, "款游戏", "games"))).font_size(12).color(Color::Muted);
+                                if filtered.is_empty() {
+                                    text(cx, tr(zh, "没有匹配的游戏", "No matching games")).color(Color::Muted);
+                                } else {
+                                    virtual_list(cx, filtered.len(), 78.)
+                                        .width_percent(100.).height((filtered.len() as f32 * 78.).min(list_height)).reveal(changed.then_some(0))
+                                        .rows(|index| u64::from(filtered[index].appid), |cx, index| {
+                                            let game = filtered[index];
+                                            row(cx).width_percent(100.).height(72.).gap(12.).align(Align::Center) + |cx| {
+                                                column(cx).width(44.).height(66.).radius(5.).clip(true).shrink(0.) + |cx| {
+                                                    if cx.in_view(0., [0.; 4]) {
+                                                        let cover = self.steam_covers
+                                                            .entry(game.appid)
+                                                            .or_insert_with(|| {
+                                                                if let Some(backend) = &self.backend {
+                                                                    backend.steam_cover(game);
+                                                                }
+                                                                None
+                                                            });
+                                                        library::cover_picture(
+                                                            cx, cover.as_ref(), &game.name, &mut self.cover_cache, 44., 66.,
+                                                        );
+                                                    }
+                                                };
+                                                column(cx).width(0.).grow(1.).gap(4.) + |cx| {
+                                                    text(cx, &game.name).width_percent(100.).ellipsis(true);
+                                                    text(cx, game.size_on_disk.map_or_else(|| format!("#{}", game.appid), format_bytes))
+                                                        .font_size(11).color(Color::Muted);
+                                                };
+                                                if button(cx).text(tr(zh, "导入", "Import")).clicked()
+                                                    && let Some(backend) = &self.backend
+                                                {
+                                                    match backend.import_steam(game.clone()) {
+                                                        Ok(()) => close = true,
+                                                        Err(error) => self.status = Some(error.to_string()),
+                                                    }
                                                 }
-                                            }
-                                        };
-                                    });
+                                            };
+                                        });
                                 }
                             },
-                        };
-                    if let Some(status) = self.status.as_deref() {
-                        text(cx, status).font_size(12).color(Color::Muted);
-                    }
+                        }
+                        if let Some(status) = self.status.as_deref() {
+                            text(cx, status).font_size(12).color(Color::Muted);
+                        }
+                    };
                 };
             },
-            Dialog::Device { name, variables } => {
-                modal(cx, &mut self.modal).width(width).title(tr(zh, "编辑当前设备", "Edit current device")) + |cx| {
+            Dialog::DailyStats(draft) => {
+                let height = (cx.viewport_size()[1] - 255.).clamp(80., 420.);
+                let compact = width < 500.;
+                let row_height = if compact { 72. } else { 44. };
+                let game = self.catalog.games.iter().find(|game| game.id == draft.id);
+                let today = self.catalog.settings.launch.logical_today();
+                modal(cx, &mut self.modal).width(width).title(tr(zh, "编辑每日时长", "Edit daily playtime")) + |cx| {
                     column(cx).width_percent(100.).gap(12.) + |cx| {
-                        field(cx, tr(zh, "设备名称", "Device name"), name);
-                        let label = tr(zh, "路径变量（JSON）", "Path variables (JSON)");
-                        text(cx, label).font_size(12).weight(600);
-                        text_area(cx, label, variables).width_percent(100.).height(160.);
+                        if let Some(game) = game {
+                            row(cx).width_percent(100.).align(Align::Center).gap(10.) + |cx| {
+                                column(cx).width(30.).height(40.).radius(4.).clip(true) + |cx| {
+                                    library::cover(cx, game, &mut self.cover_cache, 30., 40.);
+                                };
+                                text(cx, &game.name).width(0.).grow(1.).ellipsis(true).weight(600);
+                            };
+                        }
+                        row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+                            let label = tr(zh, "日期（YYYY-MM-DD）", "Date (YYYY-MM-DD)");
+                            text_input_string(cx, label, &mut draft.new_date)
+                                .width(0.).grow(1.).height(CONTROL_H).placeholder(label);
+                            let date = draft.new_date.trim().parse::<NaiveDate>().ok();
+                            if let Some(mut date) = date.and_then(calendar_date).or_else(|| calendar_date(today))
+                                && plico::widgets::date_picker_button(cx, tr(zh, "选择日期", "Choose date"), tr(zh, "日历", "Calendar"), &mut date, &mut draft.date_picker)
+                                && let Some(date) = from_calendar(date)
+                            {
+                                draft.new_date = date.to_string();
+                            }
+                            let date = draft.new_date.trim().parse::<NaiveDate>().ok().filter(|date| *date <= today);
+                            if plain_button(cx, tr(zh, "添加日期", "Add date"), date.is_none())
+                                && let Some(date) = date
+                            {
+                                draft.entries.entry(date).or_default();
+                                draft.reveal = Some(date);
+                            }
+                        };
+                        let count = draft.entries.len();
+                        let reveal = draft.reveal.take().and_then(|date| {
+                            draft.entries.keys().rev().position(|entry| *entry == date)
+                        });
+                        let mut remove = None;
+                        let dates: Vec<_> = draft.entries.keys().rev().copied().collect();
+                        let list_height = (count as f32 * row_height).min(height).max(1.);
+                        virtual_list(cx, count, row_height).width_percent(100.).height(list_height)
+                            .reveal(reveal)
+                            .rows(|index| dates[index].num_days_from_ce() as u64, |cx, index| {
+                                let date = dates[index];
+                                let seconds = draft.entries.get_mut(&date).expect("date from draft");
+                                let mut minutes = *seconds / 60;
+                                if daily_record_row(cx, zh, date, &mut minutes, row_height, compact) {
+                                    remove = Some(date);
+                                }
+                                *seconds = minutes.saturating_mul(60).saturating_add(*seconds % 60);
+                            });
+                        if let Some(date) = remove {
+                            draft.entries.remove(&date);
+                        }
+                        if draft.entries.is_empty() {
+                            text(cx, tr(zh, "没有每日记录", "No daily records")).font_size(12).color(Color::Muted);
+                        }
+                        let total: i64 = draft.entries.values().copied().map(i64::from).sum();
+                        let original_total: i64 = draft.original.values().copied().map(i64::from).sum();
+                        let delta = total - original_total;
+                        let summary = if delta == 0 {
+                            format!("{} {}", tr(zh, "记录总时长", "Recorded playtime"), catalog::duration(total))
+                        } else {
+                            format!("{} {} ({}{})", tr(zh, "记录总时长", "Recorded playtime"), catalog::duration(total),
+                                if delta > 0 { "+" } else { "−" }, catalog::duration(delta.abs()))
+                        };
+                        text(cx, summary).font_size(12).color(Color::Muted);
                         if let Some(status) = self.status.as_deref() {
                             text(cx, status).font_size(12).color(Color::Danger);
                         }
@@ -593,62 +752,10 @@ impl Manager {
                             .justify(Justify::End)
                             + |cx| {
                                 close |= plain_button(cx, tr(zh, "取消", "Cancel"), false);
-                                if icon_text_button(
-                                    cx,
-                                    &icons::SAVE,
-                                    tr(zh, "保存设备", "Save device"),
-                                    ButtonTone::Primary,
-                                    false,
-                                )
+                                if icon_text_button(cx, &icons::SAVE, tr(zh, "保存", "Save"), ButtonTone::Primary, !connected)
                                     && let Some(backend) = &self.backend
                                 {
-                                    match serde_json::from_str(variables).map_err(Into::into).and_then(|parsed| {
-                                        galgame_core::bindings::edit_current_device(&backend.host, name.clone(), parsed)
-                                    }) {
-                                        Ok(()) => close = true,
-                                        Err(error) => self.status = Some(error.to_string()),
-                                    }
-                                }
-                            };
-                    };
-                };
-            },
-            Dialog::DailyStats { id, date, seconds } => {
-                let id = *id;
-                modal(cx, &mut self.modal).width(width).title(tr(zh, "编辑每日时长", "Edit daily playtime")) + |cx| {
-                    column(cx).width_percent(100.).gap(12.) + |cx| {
-                        let label = tr(zh, "日期（YYYY-MM-DD）", "Date (YYYY-MM-DD)");
-                        let before = date.clone();
-                        field(cx, label, date);
-                        if before != *date {
-                            *seconds = self.catalog.games.iter().find(|game| game.id == id)
-                                .and_then(|game| game.daily_playtime.get(date)).copied().unwrap_or_default();
-                        }
-                        let label = tr(zh, "时长（秒，0 表示移除记录）", "Playtime (seconds, 0 to remove)");
-                        text(cx, label).font_size(12).weight(600);
-                        let mut value = f64::from(*seconds);
-                        if number_input(cx, label, &mut value, 0., f64::from(u32::MAX), 1.) {
-                            *seconds = value as u32;
-                        }
-                        let parsed = date.parse::<chrono::NaiveDate>().ok();
-                        row(cx)
-                            .width_percent(100.)
-                            .padding_top(10.)
-                            .border_top(1., subtle_border(self.dark))
-                            .gap(8.)
-                            .justify(Justify::End)
-                            + |cx| {
-                                close |= plain_button(cx, tr(zh, "取消", "Cancel"), false);
-                                if icon_text_button(
-                                    cx,
-                                    &icons::SAVE,
-                                    tr(zh, "保存", "Save"),
-                                    ButtonTone::Primary,
-                                    parsed.is_none(),
-                                )
-                                    && let (Some(date), Some(backend)) = (parsed, &self.backend)
-                                {
-                                    match galgame_core::bindings::set_daily_playtime(&backend.host, id, date, *seconds) {
+                                    match galgame_core::bindings::set_daily_playtimes(&backend.host, draft.id, draft.changes()) {
                                         Ok(()) => close = true,
                                         Err(error) => self.status = Some(error.to_string()),
                                     }
@@ -685,46 +792,6 @@ impl Manager {
                                 }
                             }
                         };
-                    };
-                };
-            },
-            Dialog::PluginDefaults {
-                plugin,
-                title,
-                json,
-            } => {
-                modal(cx, &mut self.modal).width(width).title(*title) + |cx| {
-                    column(cx).width_percent(100.).gap(12.) + |cx| {
-                        let label = tr(zh, "默认参数（JSON）", "Default settings (JSON)");
-                        text(cx, label).font_size(12).weight(600);
-                        text_area(cx, label, json).height(180.).width_percent(100.);
-                        row(cx)
-                            .width_percent(100.)
-                            .padding_top(10.)
-                            .border_top(1., subtle_border(self.dark))
-                            .gap(8.)
-                            .justify(Justify::End)
-                            + |cx| {
-                                close |= plain_button(cx, tr(zh, "取消", "Cancel"), false);
-                                if icon_text_button(
-                                    cx,
-                                    &icons::SAVE,
-                                    tr(zh, "保存", "Save"),
-                                    ButtonTone::Primary,
-                                    false,
-                                )
-                                    && let Some(backend) = &self.backend
-                                {
-                                    let result = serde_json::from_str(json).map_err(Into::into).and_then(|config| {
-                                        backend.update_config_field("pluginMetadatas", plugin, "configDefaults",
-                                            config)
-                                    });
-                                    match result {
-                                        Ok(()) => close = true,
-                                        Err(error) => self.status = Some(error.to_string()),
-                                    }
-                                }
-                            };
                     };
                 };
             },
@@ -842,17 +909,28 @@ impl Manager {
     }
 
     fn backend_edit(&self, backend: &Backend, edit: &Edit) -> galgame_core::error::Result<()> {
-        let plugins = (edit.plugins != edit.original_plugins)
-            .then(|| serde_json::from_str(&edit.plugins))
-            .transpose()?;
+        let plugins = edit
+            .plugins
+            .iter()
+            .map(|draft| draft.finish(self.chinese))
+            .collect::<galgame_core::error::Result<Vec<_>>>()?;
+        let plugins = (serde_json::to_value(&plugins)?
+            != serde_json::to_value(&edit.original_plugins)?)
+        .then_some(plugins);
+        let dates = edit.dates(self.chinese)?;
         backend.edit_game(galgame_core::bindings::GameEdit {
             id: edit.id,
             name: edit.name.trim().to_owned(),
             executable: nonempty(&edit.exe),
             cover: nonempty(&edit.image),
-            save_paths: edit.save_paths.lines().filter_map(nonempty).collect(),
+            save_paths: edit
+                .save_paths
+                .iter()
+                .filter_map(|path| nonempty(path))
+                .collect(),
             plugins,
             steam: None,
+            dates,
             playtime_minutes: (edit.playtime_minutes != edit.initial_minutes)
                 .then_some(edit.playtime_minutes),
         })?;
@@ -860,6 +938,7 @@ impl Manager {
     }
 
     fn save_preview(&mut self, edit: Edit) {
+        let dates = edit.dates(self.chinese).unwrap_or_default();
         let mut game = edit
             .id
             .and_then(|id| self.catalog.games.iter().find(|game| game.id == id))
@@ -876,6 +955,12 @@ impl Manager {
                 ..Game::default()
             });
         game.name = edit.name.trim().into();
+        if let Some(added) = dates.added {
+            game.added_time = Some(added);
+        }
+        if let Some(last_played) = dates.last_played {
+            game.last_played_time = last_played.map(|date| date.to_rfc3339());
+        }
         if edit.playtime_minutes != edit.initial_minutes {
             game.use_time.0 =
                 i64::from(edit.playtime_minutes) * 60 + game.use_time.0.rem_euclid(60);
@@ -884,11 +969,11 @@ impl Manager {
         game.image_url = (!edit.image.trim().is_empty()).then_some(edit.image);
         game.save_paths = edit
             .save_paths
-            .lines()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
+            .iter()
+            .filter_map(|path| nonempty(path))
             .collect();
+        self.library_order.invalidate();
+        self.stat_period = None;
         if let Some(existing) = self.catalog.games.iter_mut().find(|g| g.id == game.id) {
             *existing = game;
         } else {
@@ -975,12 +1060,12 @@ fn archive_row(
     let has_local = matches!(item.status, ArchiveStatus::Synced | ArchiveStatus::LocalOnly);
     let (badge_label, badge_bg, badge_fg) = match item.status {
         ArchiveStatus::Synced => (
-            tr(zh, "已同步", "Synced"),
+            tr(zh, "本地和远端", "Local & remote"),
             Color::Literal(if dark { 0x064e3b } else { 0xd1fae5 }),
             Color::Literal(if dark { 0x34d399 } else { 0x047857 }),
         ),
         ArchiveStatus::LocalOnly => (
-            tr(zh, "仅本地", "Local"),
+            tr(zh, "仅此配置库", "This profile only"),
             Color::Selection,
             Color::Info,
         ),
@@ -992,7 +1077,7 @@ fn archive_row(
     };
     row(cx)
         .width_percent(100.)
-        .min_height(44.)
+        .height(48.)
         .align(Align::Center)
         .gap(8.)
         .padding_x(10.)
@@ -1015,37 +1100,38 @@ fn archive_row(
                     .tabular_nums(true);
             };
             if has_local {
-                if archive_icon_btn(cx, &icons::UNDO_2, tr(zh, "恢复存档", "Restore"), Color::Info) {
+                if dialog_icon_button(cx, &icons::UNDO_2, tr(zh, "恢复存档", "Restore"), Color::Info) {
                     action = Some(ArchiveAction::Run(SaveAction::Restore(item.name.clone())));
                 }
                 if has_remote
                     && item.status == ArchiveStatus::LocalOnly
-                    && archive_icon_btn(cx, &icons::CLOUD_UPLOAD, tr(zh, "上传到远端", "Upload"), Color::Success)
+                    && dialog_icon_button(cx, &icons::CLOUD_UPLOAD, tr(zh, "上传到远端", "Upload"), Color::Success)
                 {
                     action = Some(ArchiveAction::Run(SaveAction::Upload(item.name.clone())));
                 }
-            } else if archive_icon_btn(cx, &icons::CLOUD_DOWNLOAD, tr(zh, "下载到本地", "Download"), Color::Info) {
+            } else if dialog_icon_button(cx, &icons::CLOUD_DOWNLOAD, tr(zh, "下载到本地", "Download"), Color::Info) {
                 action = Some(ArchiveAction::Run(SaveAction::Download(item.name.clone())));
             }
-            if archive_icon_btn(cx, &icons::PENCIL, tr(zh, "重命名", "Rename"), Color::Muted) {
+            if dialog_icon_button(cx, &icons::PENCIL, tr(zh, "重命名", "Rename"), Color::Muted) {
                 action = Some(ArchiveAction::Rename {
                     local: has_local,
                     name: item.name.clone(),
                 });
             }
-            if archive_icon_btn(cx, &icons::TRASH, tr(zh, "删除", "Delete"), Color::Danger) {
-                action = Some(ArchiveAction::Run(if has_local {
-                    SaveAction::DeleteLocal(item.name.clone())
-                } else {
-                    SaveAction::DeleteRemote(item.name.clone())
-                }));
+            if has_local && dialog_icon_button(cx, &icons::TRASH, tr(zh, "删除本地备份", "Delete local backup"), Color::Danger) {
+                action = Some(ArchiveAction::Run(SaveAction::DeleteLocal(item.name.clone())));
+            }
+            if item.status != ArchiveStatus::LocalOnly
+                && dialog_icon_button(cx, &icons::TRASH, tr(zh, "删除远端备份", "Delete remote backup"), Color::Danger)
+            {
+                action = Some(ArchiveAction::Run(SaveAction::DeleteRemote(item.name.clone())));
             }
         };
     action
 }
 
 #[component]
-fn archive_icon_btn(cx: &mut UiContext, asset: &SvgAsset, label: &str, color: Color) -> bool {
+fn dialog_icon_button(cx: &mut UiContext, asset: &SvgAsset, label: &str, color: Color) -> bool {
     tooltip(cx, label)
         .children(|cx| {
             button(cx)
@@ -1060,6 +1146,184 @@ fn archive_icon_btn(cx: &mut UiContext, asset: &SvgAsset, label: &str, color: Co
                 .clicked()
         })
         .inner
+}
+
+#[component]
+#[rustfmt::skip]
+fn game_plugins(cx: &mut UiContext, plugins: &mut Vec<PluginDraft>, expanded: &mut Option<usize>, zh: bool, dark: bool) {
+    let add_label = tr(zh, "添加插件", "Add a plugin");
+    let mut selected = None;
+    let mut options = vec![(None, add_label)];
+    options.extend(PluginKind::ALL.iter().copied().filter(|kind| kind.available()).map(|kind| (Some(kind), kind.name(zh))));
+    plugin_editor::choice(cx, add_label, &mut selected, &options);
+    if let Some(kind) = selected {
+        let config = galgame_core::db::CONFIG.lock();
+        plugins.push(PluginDraft::new(kind.default_instance(&config.plugin_metadatas)));
+        *expanded = Some(plugins.len() - 1);
+    }
+    if plugins.is_empty() {
+        text(cx, tr(zh, "未添加任何插件", "No plugins added")).font_size(12).color(Color::Muted);
+    }
+    let mut remove = None;
+    for (index, plugin) in plugins.iter_mut().enumerate() {
+        cx.keyed(index as u64, |cx| {
+            let open = *expanded == Some(index);
+            let name = plugin.kind().name(zh);
+            column(cx).width_percent(100.).padding(8.).gap(8.)
+                .radius(8.).border(1., subtle_border(dark)) + |cx| {
+                    row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+                        if button(cx).text(name).width(0.).grow(1.).height(CONTROL_H).clicked() {
+                            *expanded = (!open).then_some(index);
+                        }
+                        if dialog_icon_button(cx, &icons::TRASH, tr(zh, "移除插件", "Remove plugin"), Color::Danger) {
+                            remove = Some(index);
+                        }
+                    };
+                    if open {
+                        plugin.show(cx, zh);
+                    }
+                };
+        });
+    }
+    if let Some(index) = remove {
+        plugins.remove(index);
+        *expanded = expanded.and_then(|current| match current.cmp(&index) {
+            std::cmp::Ordering::Less => Some(current),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(current - 1),
+        });
+    }
+}
+
+fn calendar_date(date: NaiveDate) -> Option<plico::CalendarDate> {
+    plico::CalendarDate::new(
+        date.year().try_into().ok()?,
+        date.month() as u8,
+        date.day() as u8,
+    )
+}
+
+fn from_calendar(date: plico::CalendarDate) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(
+        i32::from(date.year()),
+        u32::from(date.month()),
+        u32::from(date.day()),
+    )
+}
+
+const EDIT_DATE_FORMAT: &str = "%Y-%m-%d %H:%M";
+
+fn format_edit_date(date: DateTime<Utc>) -> String {
+    date.with_timezone(&Local)
+        .format(EDIT_DATE_FORMAT)
+        .to_string()
+}
+
+impl Edit {
+    fn dates(
+        &self,
+        zh: bool,
+    ) -> galgame_core::error::Result<galgame_core::bindings::GameEditDates> {
+        let parse = |value: &str| {
+            let value = NaiveDateTime::parse_from_str(value.trim(), EDIT_DATE_FORMAT)
+                .ok()
+                .and_then(|date| Local.from_local_datetime(&date).single())
+                .map(|date| date.to_utc());
+            value.ok_or_else(|| {
+                galgame_core::error::Error::Cloned(
+                    tr(
+                        zh,
+                        "请输入有效的本地时间（YYYY-MM-DD HH:MM）",
+                        "Enter a valid local time (YYYY-MM-DD HH:MM)",
+                    )
+                    .into(),
+                )
+            })
+        };
+        Ok(galgame_core::bindings::GameEditDates {
+            added: (self.added_time != self.initial_added_time)
+                .then(|| parse(&self.added_time))
+                .transpose()?,
+            last_played: (self.last_played_time != self.initial_last_played_time)
+                .then(|| {
+                    (!self.last_played_time.trim().is_empty())
+                        .then(|| parse(&self.last_played_time))
+                        .transpose()
+                })
+                .transpose()?,
+        })
+    }
+}
+
+#[component]
+#[rustfmt::skip]
+fn date_field(cx: &mut UiContext, zh: bool, label: &str, calendar_label: &str, value: &mut String) {
+    let popup = cx.state(|| std::cell::RefCell::new(PopoverState::default()));
+    text(cx, label).font_size(12).weight(600);
+    row(cx).width_percent(100.).align(Align::Center).gap(6.) + |cx| {
+        text_input_string(cx, label, value).width(0.).grow(1.).height(CONTROL_H).placeholder("YYYY-MM-DD HH:MM");
+        let parsed = NaiveDateTime::parse_from_str(value.trim(), EDIT_DATE_FORMAT).ok();
+        let day = parsed.map_or_else(|| Local::now().date_naive(), |datetime| datetime.date());
+        if let Some(mut day) = calendar_date(day)
+            && plico::widgets::date_picker_button(
+                cx, calendar_label, tr(zh, "日历", "Calendar"), &mut day, &mut popup.read().borrow_mut(),
+            )
+            && let Some(date) = from_calendar(day)
+        {
+            let time = parsed.map(|datetime| datetime.time()).unwrap_or_default();
+            *value = date.and_time(time).format(EDIT_DATE_FORMAT).to_string();
+        }
+    };
+}
+
+#[component]
+#[rustfmt::skip]
+fn daily_record_row(cx: &mut UiContext, zh: bool, date: NaiveDate, minutes: &mut u32, height: f32, compact: bool) -> bool {
+    let mut remove = false;
+    let remove_label = tr(zh, "移除日期", "Remove date");
+    if compact {
+        column(cx).width_percent(100.).height(height).gap(4.).padding_x(6.) + |cx| {
+            row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+                text(cx, date.to_string()).width(0.).grow(1.).font_size(13).weight(600);
+                remove = dialog_icon_button(cx, &icons::TRASH, remove_label, Color::Danger);
+            };
+            duration_fields(cx, zh, minutes, u32::MAX / 60);
+        };
+    } else {
+        row(cx).width_percent(100.).height(height).padding_x(6.).gap(8.).align(Align::Center) + |cx| {
+            text(cx, date.to_string()).width(92.).font_size(13).weight(600);
+            column(cx).width(0.).grow(1.) + |cx| {
+                duration_fields(cx, zh, minutes, u32::MAX / 60);
+            };
+            remove = dialog_icon_button(cx, &icons::TRASH, remove_label, Color::Danger);
+        };
+    }
+    remove
+}
+
+#[component]
+#[rustfmt::skip]
+fn duration_fields(cx: &mut UiContext, zh: bool, minutes: &mut u32, max: u32) -> bool {
+    let mut hours = f64::from(*minutes / 60);
+    let mut remainder = f64::from(*minutes % 60);
+    let mut changed = false;
+    row(cx).width_percent(100.).align(Align::Center).gap(14.) + |cx| {
+        for (index, (label, value, limit)) in [
+            (tr(zh, "小时", "Hours"), &mut hours, max / 60),
+            (tr(zh, "分钟", "Minutes"), &mut remainder, 59),
+        ].into_iter().enumerate() {
+            cx.keyed(index as u64, |cx| {
+                row(cx).gap(6.).align(Align::Center) + |cx| {
+                    changed |= number_input(cx, label, value, 0., f64::from(limit), 1.);
+                    text(cx, label).font_size(12).color(Color::Muted);
+                };
+            });
+        }
+    };
+    if changed {
+        *minutes = ((hours as u32) * 60).saturating_add(remainder as u32).min(max);
+    }
+    changed
 }
 
 #[component]

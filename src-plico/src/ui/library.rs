@@ -1,6 +1,10 @@
-use super::*;
 use chrono::{DateTime, Utc};
-use plico::{Elevation, Position};
+use plico::Position;
+
+use super::*;
+
+mod order;
+pub(super) use order::LibraryOrder;
 
 const MIN_CARD: f32 = 176.;
 const CARD_HEIGHT: f32 = 288.;
@@ -25,13 +29,14 @@ impl Manager {
         let [width, viewport] = cx.viewport_size();
         let available = (width - sidebar_width(width) - 32.).max(1.);
         let games = &self.catalog.games;
-        let mut order: Vec<_> = (0..games.len()).collect();
-        match self.sort {
-            1 => order.sort_by(|&a, &b| games[a].name.cmp(&games[b].name)),
-            2 => order.sort_by(|&a, &b| games[b].last_played_time.cmp(&games[a].last_played_time)),
-            3 => order.sort_by_key(|&index| std::cmp::Reverse(games[index].use_time)),
-            _ => {},
-        }
+        let order = self.library_order.sorted(self.sort, games);
+        let game_at = |index| {
+            let index = match order {
+                Some(rows) => *rows.get(index)?,
+                None => index,
+            };
+            games.get(index)
+        };
         let title = tr(chinese, "游戏列表", "Game library");
         let compact = width < 768.;
         let mut action = None;
@@ -53,22 +58,22 @@ impl Manager {
             let columns = (((available + GAP) / (MIN_CARD + GAP)).floor() as usize).max(1);
             let card_width =
                 ((available - GAP * (columns - 1) as f32) / columns as f32).max(1.);
-            let count = (order.len() + 1).div_ceil(columns);
+            let count = (games.len() + 1).div_ceil(columns);
             virtual_list(cx, count, CARD_HEIGHT + GAP).width(available).height((viewport - 84.).max(150.))
                 .rows(
                 |row| {
-                    order.get(row * columns).map_or(u64::MAX, |&index| u64::from(games[index].id))
+                    game_at(row * columns).map_or(u64::MAX, |game| u64::from(game.id))
                 },
                 |cx, row_index| {
                     row(cx).width(available).height(CARD_HEIGHT).gap(GAP) + |cx| {
                         let start = row_index * columns;
-                        for index in start..(start + columns).min(order.len() + 1) {
-                            if let Some(&index) = order.get(index) {
-                                let game = &games[index];
+                        for index in start..(start + columns).min(games.len() + 1) {
+                            if let Some(game) = game_at(index) {
                                 cx.keyed(u64::from(game.id), |cx| {
                                     if let Some(selected) = game_card(
                                         cx,
                                         game,
+                                        &mut self.cover_cache,
                                         chinese,
                                         dark,
                                         card_width,
@@ -128,27 +133,49 @@ fn sort_options(
 
 #[component]
 #[rustfmt::skip]
-pub(super) fn cover(cx: &mut UiContext, game: &Game, width: f32, height: f32) {
-    if let Some(asset) = &game.cover {
-        net_image(
-            cx,
-            Some(NetImageSource {
-                asset,
-                arrived_at: None,
+pub(super) fn cover(cx: &mut UiContext, game: &Game, cache: &mut CoverCache, width: f32, height: f32) {
+    cover_picture(cx, game.cover.as_ref(), &game.name, cache, width, height);
+}
+
+#[component]
+#[rustfmt::skip]
+pub(super) fn cover_picture(cx: &mut UiContext, source: Option<&Cover>, name: &str, cache: &mut CoverCache, width: f32, height: f32) {
+    if let Some(source) = source {
+        // Mounted cards keep their image even when a large viewport exceeds the cache.
+        let state = cx.state(|| None::<(u64, Option<Picture>)>);
+        let current = state.read().clone();
+        let picture = match current {
+            Some((id, picture)) if id == source.id() => picture,
+            _ => cache.get(source).and_then(|picture| {
+                state.set(Some((source.id(), picture.clone())));
+                picture
             }),
-            NetImageOptions {
-                max_side: 512,
-                fit: plico::ImageFit::Cover,
-                ..Default::default()
-            },
-        ).size(width, height).aria_label(&game.name);
-    } else {
-        column(cx).width(width).height(height).align(Align::Center).justify(Justify::Center)
-            .background(Color::Control) + |cx|
-        {
-            icon(cx, &icons::IMAGE).size(32., 32.).color(Color::Muted);
         };
+        match picture {
+            Some(Picture::Raster(decoded)) => {
+                bitmap(cx, &decoded).fit(plico::ImageFit::Cover).size(width, height).aria_label(name);
+                return;
+            },
+            Some(Picture::Vector(asset)) => {
+                net_image(
+                    cx,
+                    Some(NetImageSource { asset: &asset, arrived_at: None }),
+                    NetImageOptions {
+                        max_side: crate::thumbnails::MAX_SIDE,
+                        fit: plico::ImageFit::Cover,
+                        ..Default::default()
+                    },
+                ).size(width, height).aria_label(name);
+                return;
+            },
+            None => {},
+        }
     }
+    column(cx).width(width).height(height).align(Align::Center).justify(Justify::Center)
+        .background(Color::Control) + |cx|
+    {
+        icon(cx, &icons::IMAGE).size(32., 32.).color(Color::Muted);
+    };
 }
 
 #[component]
@@ -156,6 +183,7 @@ pub(super) fn cover(cx: &mut UiContext, game: &Game, width: f32, height: f32) {
 fn game_card(
     cx: &mut UiContext,
     game: &Game,
+    cache: &mut CoverCache,
     chinese: bool,
     dark: bool,
     width: f32,
@@ -164,6 +192,7 @@ fn game_card(
     let mut action = None;
     let card_bg = if dark { Color::Panel } else { Color::Literal(0xffffff) };
     let card_border = subtle_border(dark);
+    // Use the border alone so each scrolling card can skip a shadow draw.
     column(cx)
         .width(width)
         .height(CARD_HEIGHT)
@@ -171,7 +200,6 @@ fn game_card(
         .clip(true)
         .background(card_bg)
         .border(1., card_border)
-        .elevation(Elevation::CONTROL)
         + |cx| {
             // Cover area with hover play overlay or active playing indicator.
             let clicked = button_base(cx, &game.name)
@@ -193,7 +221,7 @@ fn game_card(
                                 .scale(img_scale, img_scale)
                                 .transition(360)
                                 + |cx| {
-                                    cover(cx, game, (width - 2.).max(1.), COVER_HEIGHT);
+                                    cover(cx, game, cache, (width - 2.).max(1.), COVER_HEIGHT);
                                 };
                             if running {
                                 let reduce = cx.display_preferences().reduce_motion;
@@ -214,7 +242,6 @@ fn game_card(
                                     .inset_bottom(0.)
                                     .background(Color::Literal(0x000000))
                                     .background_alpha(0.6)
-                                    .backdrop_blur(2.)
                                     .border_bottom(4., Color::Literal(0x10b981))
                                     .align(Align::Center)
                                     .justify(Justify::Center)
@@ -250,30 +277,34 @@ fn game_card(
                                             .end();
                                     };
                             } else {
-                                let play_scale = if cover_hovered { 1. } else { 0.86 };
-                                column(cx)
-                                    .position(Position::Absolute)
-                                    .inset_left(0.)
-                                    .inset_right(0.)
-                                    .inset_top(0.)
-                                    .inset_bottom(0.)
-                                    .background(Color::Literal(0x000000))
-                                    .background_alpha(if dark { 0.48 } else { 0.32 })
-                                    .backdrop_blur(if cover_hovered { 2. } else { 0. })
-                                    .opacity(if cover_hovered { 1. } else { 0. })
-                                    .align(Align::Center)
-                                    .justify(Justify::Center)
-                                    .transition(220)
-                                    + |cx| {
-                                        column(cx)
-                                            .scale(play_scale, play_scale)
-                                            .transition(220)
-                                            + |cx| {
-                                                icon(cx, &icons::CIRCLE_PLAY)
-                                                    .size(52., 52.)
-                                                    .color(Color::Literal(0xffffff));
-                                            };
-                                    };
+                                let reveal = cx.animate(
+                                    "cover.hover",
+                                    if cover_hovered { 1. } else { 0. },
+                                    std::time::Duration::from_millis(220),
+                                );
+                                if cover_hovered || reveal > 0. {
+                                    let play_scale = 0.86 + 0.14 * reveal;
+                                    column(cx)
+                                        .position(Position::Absolute)
+                                        .inset_left(0.)
+                                        .inset_right(0.)
+                                        .inset_top(0.)
+                                        .inset_bottom(0.)
+                                        .background(Color::Literal(0x000000))
+                                        .background_alpha(if dark { 0.48 } else { 0.32 })
+                                        .opacity(reveal)
+                                        .align(Align::Center)
+                                        .justify(Justify::Center)
+                                        + |cx| {
+                                            column(cx)
+                                                .scale(play_scale, play_scale)
+                                                + |cx| {
+                                                    icon(cx, &icons::CIRCLE_PLAY)
+                                                        .size(52., 52.)
+                                                        .color(Color::Literal(0xffffff));
+                                                };
+                                        };
+                                }
                             }
                         };
                 })
@@ -333,54 +364,60 @@ fn game_card(
                             };
                         };
 
-                    let bar_bg = Color::Literal(if dark { 0x1e293b } else { 0xffffff });
-                    let bar_border = Color::Literal(if dark { 0x475569 } else { 0xf1f5f9 });
-                    row(cx)
-                        .position(Position::Absolute)
-                        .inset_left(0.)
-                        .inset_right(0.)
-                        .inset_top(0.)
-                        .inset_bottom(0.)
-                        .padding_x(8.)
-                        .align(Align::Center)
-                        .justify(Justify::SpaceAround)
-                        .background(bar_bg)
-                        .background_alpha(0.9)
-                        .backdrop_blur(6.)
-                        .border_top(1., bar_border)
-                        .translate(0., if info_hovered { 0. } else { 80. })
-                        .opacity(if info_hovered { 1. } else { 0. })
-                        .disabled(!info_hovered)
-                        .transition(240)
-                        + |cx| {
-                            if card_action_button(
-                                cx,
-                                &icons::PENCIL,
-                                tr(chinese, "编辑游戏", "Edit game"),
-                                Color::Info,
-                                dark,
-                            ) {
-                                action = Some(Action::Edit(game.id));
-                            }
-                            if card_action_button(
-                                cx,
-                                &icons::CLOUD_UPLOAD,
-                                tr(chinese, "备份存档", "Back up saves"),
-                                Color::Success,
-                                dark,
-                            ) {
-                                action = Some(Action::Backup(game.id));
-                            }
-                            if card_action_button(
-                                cx,
-                                &icons::REFRESH_CW,
-                                tr(chinese, "存档管理", "Manage saves"),
-                                Color::Warning,
-                                dark,
-                            ) {
-                                action = Some(Action::Saves(game.id));
-                            }
-                        };
+                    let reveal = cx.animate(
+                        "card.actions",
+                        if info_hovered { 1. } else { 0. },
+                        std::time::Duration::from_millis(240),
+                    );
+                    // Keep hidden controls out of the scroll tree after their exit animation.
+                    if info_hovered || reveal > 0. {
+                        // A solid toolbar can be composited directly while its card scrolls.
+                        let bar_bg = Color::Literal(if dark { 0x1e293b } else { 0xffffff });
+                        let bar_border = Color::Literal(if dark { 0x475569 } else { 0xf1f5f9 });
+                        row(cx)
+                            .position(Position::Absolute)
+                            .inset_left(0.)
+                            .inset_right(0.)
+                            .inset_top(0.)
+                            .inset_bottom(0.)
+                            .padding_x(8.)
+                            .align(Align::Center)
+                            .justify(Justify::SpaceAround)
+                            .background(bar_bg)
+                            .border_top(1., bar_border)
+                            .translate(0., (1. - reveal) * 80.)
+                            .opacity(reveal)
+                            .disabled(!info_hovered)
+                            + |cx| {
+                                if card_action_button(
+                                    cx,
+                                    &icons::PENCIL,
+                                    tr(chinese, "编辑游戏", "Edit game"),
+                                    Color::Info,
+                                    dark,
+                                ) {
+                                    action = Some(Action::Edit(game.id));
+                                }
+                                if card_action_button(
+                                    cx,
+                                    &icons::CLOUD_UPLOAD,
+                                    tr(chinese, "备份存档", "Back up saves"),
+                                    Color::Success,
+                                    dark,
+                                ) {
+                                    action = Some(Action::Backup(game.id));
+                                }
+                                if card_action_button(
+                                    cx,
+                                    &icons::REFRESH_CW,
+                                    tr(chinese, "存档管理", "Manage saves"),
+                                    Color::Warning,
+                                    dark,
+                                ) {
+                                    action = Some(Action::Saves(game.id));
+                                }
+                            };
+                    }
                 };
         };
     action

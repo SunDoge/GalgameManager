@@ -1,8 +1,10 @@
 mod backend;
 mod catalog;
 mod config_sync;
+mod covers;
 mod demo;
 mod icons;
+mod thumbnails;
 mod ui;
 
 use plico_desktop::{Source, WindowOptions};

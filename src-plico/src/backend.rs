@@ -1,7 +1,9 @@
-use crate::{
-    catalog::{Catalog, Game},
-    config_sync::ConfigSync,
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
 };
+
 use galgame_core::{
     archive::ArchiveInfo,
     bindings::{self, GameEdit},
@@ -11,10 +13,11 @@ use galgame_core::{
 };
 use plico_desktop::WakeCallback;
 use serde_json::Value;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+
+use crate::{
+    catalog::{Catalog, Game},
+    config_sync::ConfigSync,
+    covers::Cover,
 };
 
 pub struct Backend {
@@ -36,10 +39,11 @@ pub enum Message {
     CatalogChanged,
     RemoteConfigApplied,
     GameState(u32),
-    Cover(u32, String, plico::ImageAsset),
+    Cover(u32, String, Cover),
     CoverSearch(u64, std::result::Result<Option<String>, String>),
     Status(String),
     Steam(Vec<galgame_core::steam::SteamGameEntry>),
+    SteamCover(u32, Option<Cover>),
     Archives {
         id: u32,
         local: Vec<ArchiveInfo>,
@@ -316,6 +320,19 @@ impl Backend {
         });
     }
 
+    pub fn steam_cover(&self, game: &galgame_core::steam::SteamGameEntry) {
+        let inbox = self.inbox.clone();
+        let appid = game.appid;
+        let url = game.cover_url.clone();
+        tasks::spawn(async move {
+            let cover = galgame_core::http::prepare_image(&url, None)
+                .await
+                .ok()
+                .and_then(|key| Cover::find(&[galgame_core::http::IMAGE_CACHE_DIR.join(key)]));
+            inbox.send(Message::SteamCover(appid, cover));
+        });
+    }
+
     pub fn import_steam(&self, game: galgame_core::steam::SteamGameEntry) -> Result<()> {
         if db::CONFIG.lock().games.iter().any(|entry| {
             entry
@@ -327,23 +344,21 @@ impl Backend {
                 "This Steam game is already in the library".into(),
             ));
         }
-        bindings::edit_game(
-            &self.host,
-            GameEdit {
-                playtime_minutes: None,
-                id: None,
-                name: game.name,
-                executable: Some(format!("steam://rungameid/{}", game.appid)),
-                cover: Some(game.cover_url),
-                save_paths: Vec::new(),
-                plugins: None,
-                steam: Some(galgame_core::steam::SteamInfo {
-                    appid: game.appid,
-                    install_dir: game.install_dir,
-                    exe_path: game.exe_path,
-                }),
-            },
-        )?;
+        bindings::edit_game(&self.host, GameEdit {
+            playtime_minutes: None,
+            dates: Default::default(),
+            id: None,
+            name: game.name,
+            executable: Some(format!("steam://rungameid/{}", game.appid)),
+            cover: Some(game.cover_url),
+            save_paths: Vec::new(),
+            plugins: None,
+            steam: Some(galgame_core::steam::SteamInfo {
+                appid: game.appid,
+                install_dir: game.install_dir,
+                exe_path: game.exe_path,
+            }),
+        })?;
         Ok(())
     }
 
@@ -379,11 +394,16 @@ impl Backend {
             let inbox = inbox.clone();
             tasks::spawn(async move {
                 let resolved = bindings::resolve_var(&url).unwrap_or_else(|_| url.clone());
-                if let Ok(key) = galgame_core::http::prepare_image(&resolved, None).await {
-                    let path = galgame_core::http::IMAGE_CACHE_DIR.join(key);
-                    if let Some(asset) = crate::catalog::read_cover(&[path]) {
-                        inbox.send(Message::Cover(id, url, asset));
-                    }
+                let path = if resolved.starts_with("https://") || resolved.starts_with("http://") {
+                    let Ok(key) = galgame_core::http::prepare_image(&resolved, None).await else {
+                        return;
+                    };
+                    galgame_core::http::IMAGE_CACHE_DIR.join(key)
+                } else {
+                    PathBuf::from(resolved)
+                };
+                if let Some(cover) = Cover::find(&[path]) {
+                    inbox.send(Message::Cover(id, url, cover));
                 }
             });
         }

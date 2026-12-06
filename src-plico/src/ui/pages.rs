@@ -1,15 +1,16 @@
-use super::*;
 use chrono::{Datelike, Days, NaiveDate};
 use plico::{Elevation, Position};
 
+use super::{
+    plugin_editor::{PluginDraft, PluginKind},
+    *,
+};
+
 struct PluginMetaInfo {
-    id: &'static str,
+    kind: PluginKind,
     version: &'static str,
-    name_zh: &'static str,
-    name_en: &'static str,
     desc_zh: &'static str,
     desc_en: &'static str,
-    available: bool,
 }
 
 impl Manager {
@@ -20,76 +21,52 @@ impl Manager {
         let dark = self.dark;
         let plugins = [
             PluginMetaInfo {
-                id: "execute",
-                version: "1.0.0",
-                name_zh: "执行外部命令",
-                name_en: "Run command",
+                kind: PluginKind::Execute,
+                version: "1.4.4",
                 desc_zh: "游戏启动或退出时执行自定义命令",
                 desc_en: "Run a custom command when a game starts or exits",
-                available: true,
             },
             PluginMetaInfo {
-                id: "autoUpload",
-                version: "1.0.0",
-                name_zh: "自动上传存档",
-                name_en: "Auto upload saves",
+                kind: PluginKind::AutoUpload,
+                version: "1.4.4",
                 desc_zh: "游戏退出后自动备份并上传当前游戏的存档",
                 desc_en: "Automatically back up and upload saves after exiting",
-                available: true,
             },
             PluginMetaInfo {
-                id: "gameWrapper",
-                version: "1.0.0",
-                name_zh: "游戏启动包装",
-                name_en: "Game wrapper",
+                kind: PluginKind::GameWrapper,
+                version: "1.4.4",
                 desc_zh: "通过自定义启动器或包装命令运行游戏",
                 desc_en: "Launch games through a custom wrapper command",
-                available: true,
             },
             PluginMetaInfo {
-                id: "localeEmulator",
-                version: "1.0.0",
-                name_zh: "Locale Emulator",
-                name_en: "Locale Emulator",
+                kind: PluginKind::LocaleEmulator,
+                version: "2.5.0.1",
                 desc_zh: "使用指定的区域设置（如日语环境）运行游戏",
                 desc_en: "Run games with a selected locale profile",
-                available: cfg!(windows),
             },
             PluginMetaInfo {
-                id: "translator",
-                version: "1.0.0",
-                name_zh: "翻译工具",
-                name_en: "Translator",
+                kind: PluginKind::Translator,
+                version: "1.4.4",
                 desc_zh: "游戏启动时自动打开翻译工具",
                 desc_en: "Open a translation tool when a game starts",
-                available: true,
             },
             PluginMetaInfo {
-                id: "voiceSpeedup",
-                version: "1.0.0",
-                name_zh: "SPEED UP",
-                name_en: "SPEED UP",
+                kind: PluginKind::VoiceSpeedup,
+                version: "1.4.4",
                 desc_zh: "调整游戏语音播放速度",
                 desc_en: "Adjust game voice playback speed",
-                available: cfg!(windows),
             },
             PluginMetaInfo {
-                id: "voiceZerointerrupt",
-                version: "1.0.0",
-                name_zh: "ZeroInterrupt",
-                name_en: "ZeroInterrupt",
+                kind: PluginKind::VoiceZerointerrupt,
+                version: "1.4.4",
                 desc_zh: "减少跳过对话时语音被打断的情况",
                 desc_en: "Reduce voice interruptions when advancing dialogue",
-                available: cfg!(windows),
             },
             PluginMetaInfo {
-                id: "wine",
-                version: "1.0.0",
-                name_zh: "Wine",
-                name_en: "Wine",
+                kind: PluginKind::Wine,
+                version: "1.4.4",
                 desc_zh: "在 Linux 上通过 Wine / Proton 运行 Windows 游戏",
                 desc_en: "Run Windows games on Linux via Wine or Proton",
-                available: cfg!(target_os = "linux"),
             },
         ];
 
@@ -100,13 +77,15 @@ impl Manager {
             scroll(cx).width_percent(100.).grow(1.).gap(10.).padding_right(6.) + |cx| {
                 for (index, plugin) in plugins.into_iter().enumerate() {
                     cx.keyed(index as u64, |cx| {
-                        let name = tr(zh, plugin.name_zh, plugin.name_en);
+                        let kind = plugin.kind;
+                        let name = kind.name(zh);
                         let desc = tr(zh, plugin.desc_zh, plugin.desc_en);
                         let expanded = self.expanded_plugin == Some(index);
                         let enabled = self.plugin_enabled[index];
 
                         column(cx)
                             .width_percent(100.)
+                            .shrink(0.)
                             .radius(10.)
                             .clip(true)
                             .background(card_surface(dark))
@@ -131,7 +110,7 @@ impl Manager {
                                                         text(cx, format!("v{}", plugin.version))
                                                             .font_size(11)
                                                             .color(Color::Muted);
-                                                        if !plugin.available {
+                                                        if !kind.available() {
                                                             badge_colored(
                                                                 cx,
                                                                 tr(zh, "当前平台不可用", "Unavailable on platform"),
@@ -171,7 +150,7 @@ impl Manager {
                                             {
                                                 self.field(
                                                     "pluginMetadatas",
-                                                    plugin.id,
+                                                    kind.key(),
                                                     "enabled",
                                                     serde_json::json!(self.plugin_enabled[index]),
                                                 );
@@ -210,6 +189,13 @@ impl Manager {
 
                                         if toggled_expand || chevron_clicked {
                                             self.expanded_plugin = (!expanded).then_some(index);
+                                            self.status = None;
+                                            self.plugin_defaults = if !expanded && self.backend.is_some() {
+                                                let config = galgame_core::db::CONFIG.lock();
+                                                Some(PluginDraft::new(kind.default_instance(&config.plugin_metadatas)))
+                                            } else {
+                                                None
+                                            };
                                         }
                                     };
 
@@ -234,7 +220,7 @@ impl Manager {
                                                     &galgame_core::db::CONFIG.lock().plugin_metadatas,
                                                 )
                                                 .unwrap_or_default();
-                                                let mut auto = config[plugin.id]["autoAdd"]
+                                                let mut auto = config[kind.key()]["autoAdd"]
                                                     .as_bool()
                                                     .unwrap_or(false);
 
@@ -260,45 +246,35 @@ impl Manager {
                                                                 {
                                                                     self.field(
                                                                         "pluginMetadatas",
-                                                                        plugin.id,
+                                                                        kind.key(),
                                                                         "autoAdd",
                                                                         serde_json::json!(auto),
                                                                     );
                                                                 }
                                                             },
                                                         );
-                                                        setting_row(
-                                                            cx,
-                                                            dark,
-                                                            tr(zh, "默认参数配置", "Default configuration"),
-                                                            Some(tr(
-                                                                zh,
-                                                                "作为添加到新游戏时的初始参数；单游戏配置在编辑游戏中修改",
-                                                                "Used as defaults for new games; per-game overrides live in the game editor",
-                                                            )),
-                                                            true,
-                                                            |cx| {
-                                                                if icon_text_button(
-                                                                    cx,
-                                                                    &icons::SLIDERS_HORIZONTAL,
-                                                                    tr(zh, "编辑默认参数", "Edit defaults"),
-                                                                    ButtonTone::Default,
-                                                                    false,
-                                                                ) {
-                                                                    self.dialog = dialogs::Dialog::PluginDefaults {
-                                                                        plugin: plugin.id,
-                                                                        title: name,
-                                                                        json: serde_json::to_string_pretty(
-                                                                            &config[plugin.id]["configDefaults"],
-                                                                        )
-                                                                        .unwrap_or_default(),
-                                                                    };
-                                                                    self.modal.open();
-                                                                }
-                                                            },
-                                                        );
                                                     },
                                                 );
+                                                if let Some(draft) = self.plugin_defaults.as_mut().filter(|draft| draft.kind() == kind) {
+                                                    let mut save = false;
+                                                    section_card(cx, dark, tr(zh, "默认配置", "Default configuration"), |cx| {
+                                                        column(cx).width_percent(100.).padding(12.).gap(10.) + |cx| {
+                                                            draft.show(cx, zh);
+                                                            if let Some(status) = &self.status {
+                                                                text(cx, status).font_size(12).color(Color::Danger);
+                                                            }
+                                                            save = icon_text_button(cx, &icons::SAVE, tr(zh, "保存默认配置", "Save defaults"), ButtonTone::Primary, false);
+                                                        };
+                                                    });
+                                                    if save && let Some(backend) = &self.backend {
+                                                        self.status = draft.value(zh).and_then(|config| {
+                                                            backend.update_config_field("pluginMetadatas", kind.key(), "configDefaults", config)
+                                                        }).err().map(|error| error.to_string());
+                                                        if self.status.is_none() {
+                                                            self.notify_success(tr(zh, "已保存默认配置", "Defaults saved"));
+                                                        }
+                                                    }
+                                                }
                                             } else {
                                                 text(
                                                     cx,
@@ -344,7 +320,11 @@ impl Manager {
                 .border_bottom(1., subtle_border(dark))
                 + |cx| {
                     text(cx, tr(zh, "设置", "Settings")).font_size(24).weight(700);
-                    tabs(cx, &mut self.settings_tab, &tab_labels);
+                    row(cx).width_percent(100.).justify(Justify::Center) + |cx| {
+                        row(cx).width(if zh { 220. } else { 300. }) + |cx| {
+                            tabs(cx, &mut self.settings_tab, &tab_labels);
+                        };
+                    };
                 };
 
             row(cx).width_percent(100.).height(0.).grow(1.) + |cx| {
@@ -504,88 +484,7 @@ impl Manager {
                             self.game_options(cx);
                         });
                     },
-                    2 => {
-                        section_card(cx, dark, tr(zh, "设备与路径变量", "Devices & path variables"), |cx| {
-                            if self.backend.is_some() {
-                                setting_row(
-                                    cx,
-                                    dark,
-                                    tr(zh, "当前设备配置", "Current device"),
-                                    Some(tr(
-                                        zh,
-                                        "修改当前设备名称及用于多设备路径映射的变量",
-                                        "Edit this device's name and path variables for multi-device sync",
-                                    )),
-                                    self.catalog.devices.is_empty(),
-                                    |cx| {
-                                        if icon_text_button(
-                                            cx,
-                                            &icons::PENCIL,
-                                            tr(zh, "编辑当前设备", "Edit current device"),
-                                            ButtonTone::Primary,
-                                            false,
-                                        ) {
-                                            self.open_device();
-                                        }
-                                    },
-                                );
-                            }
-                            if self.catalog.devices.is_empty() {
-                                column(cx).width_percent(100.).padding(16.) + |cx| {
-                                    text(cx, tr(zh, "没有配置设备", "No devices configured"))
-                                        .font_size(13)
-                                        .color(Color::Muted);
-                                };
-                            }
-                            let device_count = self.catalog.devices.len();
-                            for (index, device) in self.catalog.devices.iter().enumerate() {
-                                let is_last = index + 1 == device_count;
-                                cx.keyed(index as u64, |cx| {
-                                    let row_wrap = column(cx)
-                                        .width_percent(100.)
-                                        .padding_x(16.)
-                                        .padding_y(12.)
-                                        .gap(8.);
-                                    let row_wrap = if is_last {
-                                        row_wrap
-                                    } else {
-                                        row_wrap.border_bottom(1., subtle_border(dark))
-                                    };
-                                    row_wrap + |cx| {
-                                        row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
-                                            icon(cx, &icons::MONITOR).size(15., 15.).color(Color::Muted);
-                                            text(cx, &device.name).font_size(14).weight(650);
-                                            if device.variables.is_empty() {
-                                                text(cx, tr(zh, "无变量", "No variables"))
-                                                    .font_size(11)
-                                                    .color(Color::Muted);
-                                            }
-                                        };
-                                        for (variable_index, (name, value)) in
-                                            device.variables.iter().enumerate()
-                                        {
-                                            cx.keyed(variable_index, |cx| {
-                                                row(cx).width_percent(100.).align(Align::Center).gap(10.) + |cx| {
-                                                    badge_colored(
-                                                        cx,
-                                                        &format!("{{{name}}}"),
-                                                        Color::Selection,
-                                                        Color::Info,
-                                                    );
-                                                    text(cx, value)
-                                                        .width(0.)
-                                                        .grow(1.)
-                                                        .font_size(12)
-                                                        .color(Color::Muted)
-                                                        .ellipsis(true);
-                                                };
-                                            });
-                                        }
-                                    };
-                                });
-                            }
-                        });
-                    },
+                    2 => self.device_settings(cx),
                     _ => {
                         section_card(cx, dark, tr(zh, "界面外观", "Interface"), |cx| {
                             setting_row(
@@ -656,6 +555,78 @@ impl Manager {
         }
     }
 
+    #[component]
+    #[rustfmt::skip]
+    fn device_settings(&mut self, cx: &mut UiContext) {
+        let zh = self.chinese;
+        let dark = self.dark;
+        let Some(backend) = &self.backend else {
+            text(cx, tr(zh, "没有配置设备", "No devices configured")).color(Color::Muted);
+            return;
+        };
+        let editor = self.device_editor.get_or_insert_with(DeviceEditor::load);
+        let uid = *galgame_core::db::device::DEVICE_UID;
+        let name_width = (cx.viewport_width() * 0.3).clamp(100., 250.);
+        section_card(cx, dark, tr(zh, "设备信息", "Device information"), |cx| {
+            setting_row(cx, dark, tr(zh, "设备名称", "Device name"), None, false, |cx| {
+                text_input_string(cx, tr(zh, "设备名称", "Device name"), &mut editor.name)
+                    .width(name_width).height(CONTROL_H);
+            });
+            row(cx).width_percent(100.).padding_x(16.).padding_y(12.).gap(8.).align(Align::Center) + |cx| {
+                icon(cx, &icons::MONITOR).size(14., 14.).color(Color::Muted);
+                text(cx, "UUID").width(0.).grow(1.).font_size(13).weight(550);
+                text(cx, uid).max_width(name_width + 45.).ellipsis(true).font_size(12).color(Color::Muted);
+            };
+        });
+        let mut saved = false;
+        section_card(cx, dark, tr(zh, "路径变量", "Path variables"), |cx| {
+            column(cx).width_percent(100.).padding(12.).gap(8.) + |cx| {
+                plugin_editor::pairs_editor(cx, &mut editor.variables, zh, tr(zh, "在路径中使用 {变量名}", "Use {variable} in paths"), tr(zh, "添加变量", "Add variable"), tr(zh, "变量名", "Variable name"), |cx, value| {
+                    let label = tr(zh, "变量值", "Variable value");
+                    text_input_string(cx, label, value).placeholder(label).width_percent(100.).height(CONTROL_H);
+                });
+                let dirty = editor.is_dirty();
+                if let Some(error) = editor.error.as_deref() {
+                    text(cx, error).font_size(12).color(Color::Danger);
+                }
+                if dirty {
+                    row(cx).width_percent(100.).justify(Justify::End).gap(8.) + |cx| {
+                        if plain_button(cx, tr(zh, "取消", "Cancel"), false) {
+                            *editor = DeviceEditor::load();
+                        }
+                        if icon_text_button(cx, &icons::SAVE, tr(zh, "保存设备", "Save device"), ButtonTone::Primary, false) {
+                            let result = plugin_editor::collect_pairs(&editor.variables, zh).and_then(|variables| {
+                                galgame_core::bindings::edit_current_device(&backend.host, editor.name.clone(), variables)
+                            });
+                            match result {
+                                Ok(()) => {
+                                    *editor = DeviceEditor::load();
+                                    saved = true;
+                                },
+                                Err(error) => editor.error = Some(error.to_string()),
+                            }
+                        }
+                    };
+                }
+            };
+        });
+        if saved {
+            self.notify_success(tr(zh, "已保存设备", "Device saved"));
+        }
+        for device in self.catalog.devices.iter().filter(|device| device.uid != uid) {
+            section_card(cx, dark, &device.name, |cx| {
+                column(cx).width_percent(100.).gap(6.) + |cx| {
+                    for (name, value) in &device.variables {
+                        row(cx).width_percent(100.).gap(10.) + |cx| {
+                            badge_colored(cx, &format!("{{{name}}}"), Color::Selection, Color::Info);
+                            text(cx, value).width(0.).grow(1.).ellipsis(true).font_size(12).color(Color::Muted);
+                        };
+                    }
+                };
+            });
+        }
+    }
+
     pub(super) fn field(
         &mut self,
         section: &str,
@@ -676,7 +647,7 @@ impl Manager {
         let zh = self.chinese;
         let dark = self.dark;
         let header_bg = Color::Literal(if dark { 0x111827 } else { 0xffffff });
-        let today = chrono::Local::now().date_naive();
+        let today = self.catalog.settings.launch.logical_today();
 
         if !self.catalog.settings.launch.daily_stat {
             column(cx).width_percent(100.).height_percent(100.) + |cx| {
@@ -720,58 +691,29 @@ impl Manager {
         }
 
         let dates = if zh { ["周", "月", "年"] } else { ["Week", "Month", "Year"] };
+        let range = self.stat_range;
         let mut date = self.stat_date.unwrap_or(today);
-        let (start, end, bins) = period(date, self.stat_range);
-        let (current_start, _, _) = period(today, self.stat_range);
+        let (start, end, bins) = period(date, range);
+        let (current_start, _, _) = period(today, range);
         let is_current_period = start == current_start;
         let can_go_next = end <= today;
 
-        let mut daily = vec![0_u64; bins];
-        let mut series = vec![Vec::new(); bins];
-        let mut totals = Vec::new();
-        for game in &self.catalog.games {
-            let mut total = 0_u64;
-            let mut by_month = [0_u64; 12];
-            for (key, seconds) in &game.daily_playtime {
-                if let Ok(day) = key.parse::<NaiveDate>()
-                    && (start..end).contains(&day)
-                {
-                    let bin = if self.stat_range == 2 {
-                        day.month0() as usize
-                    } else {
-                        (day - start).num_days() as usize
-                    };
-                    let seconds = u64::from(*seconds);
-                    daily[bin] += seconds;
-                    if self.stat_range == 2 {
-                        by_month[bin] += seconds;
-                    } else if seconds != 0 {
-                        series[bin].push((game.id, seconds, game_color(game)));
-                    }
-                    total += seconds;
-                }
-            }
-            if total > 0 {
-                if self.stat_range == 2 {
-                    let color = game_color(game);
-                    for (month, seconds) in by_month.into_iter().enumerate() {
-                        if seconds != 0 {
-                            series[month].push((game.id, seconds, color));
-                        }
-                    }
-                }
-                totals.push((game, total));
-            }
+        let stats = self.stat_period.get_or_insert_with(|| StatisticsPeriod::build(&self.catalog.games, range, start, end, bins));
+        if stats.key != (range, start) {
+            *stats = StatisticsPeriod::build(&self.catalog.games, range, start, end, bins);
         }
-        totals.sort_by_key(|(_, total)| std::cmp::Reverse(*total));
+        let StatisticsPeriod { daily, series, totals, maximum, total, .. } = stats;
+        let (maximum, total) = (*maximum, *total);
+        let games = &self.catalog.games;
 
         let mut edit_game = None;
-        let mut next_hover_game = None;
-        let focus_game = self.stat_hover_game;
-        let maximum = daily.iter().copied().max().unwrap_or(0).max(3600);
-        let total: u64 = daily.iter().sum();
+        let hover = cx.state(|| (None::<u32>, None::<u32>));
+        let (previous_chart_hover, previous_row_hover) = *hover.read();
+        let mut chart_hover = None;
+        let mut row_hover = None;
+        let bar_motion = std::time::Duration::from_millis(250);
 
-        let period_prefix = match (is_current_period, self.stat_range) {
+        let period_prefix = match (is_current_period, range) {
             (true, 0) => tr(zh, "本周游玩", "This week"),
             (true, 1) => tr(zh, "本月游玩", "This month"),
             (true, _) => tr(zh, "今年游玩", "This year"),
@@ -925,7 +867,7 @@ impl Manager {
                                                 .width_percent(100.)
                                                 .height(0.)
                                                 .grow(1.)
-                                                .gap(if self.stat_range == 1 { 3. } else { 8. })
+                                                .gap(if range == 1 { 3. } else { 8. })
                                                 .align(Align::End)
                                                 .border_bottom(1., grid_color)
                                                 + |cx| {
@@ -933,11 +875,10 @@ impl Manager {
                                                         let bin_total = daily[index];
                                                         let tip = format!(
                                                             "{} · {}",
-                                                            bin_tooltip_label(start, self.stat_range, index, zh),
+                                                            bin_tooltip_label(start, range, index, zh),
                                                             catalog::duration(bin_total as i64),
                                                         );
                                                         cx.keyed(index as u64, |cx| {
-                                                            let seg_count = segments.len();
                                                             column(cx)
                                                                 .width(0.)
                                                                 .grow(1.)
@@ -945,28 +886,36 @@ impl Manager {
                                                                 .justify(Justify::End)
                                                                 .tooltip(tip)
                                                                 + |cx| {
-                                                                    for (seg_idx, (id, seconds, color)) in
+                                                                    for (index, (game_index, seconds, color)) in
                                                                         segments.iter().enumerate()
                                                                     {
-                                                                        let is_top = seg_idx == 0;
-                                                                        let dimmed = focus_game
-                                                                            .is_some_and(|f| f != *id);
-                                                                        cx.keyed(u64::from(*id), |cx| {
+                                                                        let game = &games[*game_index];
+                                                                        cx.keyed(u64::from(game.id), |cx| {
                                                                             let percent =
                                                                                 100. * *seconds as f32 / maximum as f32;
-                                                                            let bar = column(cx)
+                                                                            let height = cx.animate("stats.bar-height", percent, bar_motion);
+                                                                            let dimmed = previous_row_hover.is_some_and(|id| id != game.id);
+                                                                            let label = format!("{} · {}", game.name, catalog::duration(*seconds as i64));
+                                                                            let segment = column(cx)
                                                                                 .width_percent(100.)
-                                                                                .height_percent(percent)
+                                                                                .height_percent(height)
                                                                                 .shrink(0.)
                                                                                 .background(*color)
-                                                                                .opacity(if dimmed { 0.2 } else { 1. })
-                                                                                .transition(220);
-                                                                            let bar = if is_top && seg_count > 0 {
-                                                                                bar.radius_top(4.)
+                                                                                // Tint a single fill without compositing every segment into a layer.
+                                                                                .background_alpha(if dimmed { 0.2 } else { 1. })
+                                                                                .transition(220)
+                                                                                .aria_label(&label)
+                                                                                .tooltip(label);
+                                                                            let segment = if index == 0 {
+                                                                                segment.radius_top(4.)
                                                                             } else {
-                                                                                bar
+                                                                                segment
                                                                             };
-                                                                            bar.end();
+                                                                            segment + |cx| {
+                                                                                if cx.hovered_within() {
+                                                                                    chart_hover = Some(game.id);
+                                                                                }
+                                                                            };
                                                                         });
                                                                     }
                                                                 };
@@ -979,14 +928,14 @@ impl Manager {
                                                 .width_percent(100.)
                                                 .height(20.)
                                                 .padding_top(4.)
-                                                .gap(if self.stat_range == 1 { 3. } else { 8. })
+                                                .gap(if range == 1 { 3. } else { 8. })
                                                 .align(Align::Center)
                                                 + |cx| {
                                                     for index in 0..bins {
                                                         cx.keyed(index as u64, |cx| {
                                                             let label = bin_axis_label(
                                                                 start,
-                                                                self.stat_range,
+                                                                range,
                                                                 index,
                                                                 zh,
                                                             );
@@ -1065,129 +1014,137 @@ impl Manager {
                                     }
                                 };
                                 let longest = totals.first().map_or(1, |(_, total)| *total);
-                                scroll(cx).width_percent(100.).grow(1.).gap(4.) + |cx| {
-                                    if totals.is_empty() {
-                                        column(cx)
-                                            .width_percent(100.)
-                                            .padding_y(24.)
-                                            .align(Align::Center)
-                                            + |cx| {
-                                                text(
-                                                    cx,
-                                                    tr(zh, "此时间段没有游玩记录", "No playtime for this period"),
-                                                )
-                                                .color(Color::Muted)
-                                                .font_size(13);
-                                            };
-                                    }
-                                    for (game, seconds) in totals {
-                                        let color = game_color(game);
-                                        let ratio = (100. * seconds as f32 / longest as f32).max(2.);
-                                        cx.keyed(u64::from(game.id), |cx| {
-                                            let row_hovered = cx.hovered();
-                                            if row_hovered {
-                                                next_hover_game = Some(game.id);
-                                            }
-                                            let hover_bg =
-                                                Color::Literal(if dark { 0x1f2937 } else { 0xf1f5f9 });
-                                            row(cx)
-                                                .width_percent(100.)
-                                                .padding_x(8.)
-                                                .padding_y(6.)
-                                                .radius(8.)
-                                                .gap(12.)
-                                                .align(Align::Center)
-                                                .background(hover_bg)
-                                                .background_alpha(if row_hovered { 1. } else { 0. })
-                                                .transition(140)
-                                                + |cx| {
-                                                    // 36x36 rounded cover thumbnail
-                                                    column(cx)
-                                                        .square(36.)
-                                                        .radius(6.)
-                                                        .clip(true)
-                                                        .shrink(0.)
-                                                        + |cx| {
-                                                            library::cover(cx, game, 36., 36.);
-                                                        };
-
-                                                    // Game name + thin progress bar + duration
-                                                    column(cx).width(0.).grow(1.).gap(5.) + |cx| {
-                                                        text(cx, &game.name)
-                                                            .width_percent(100.)
-                                                            .font_size(13)
-                                                            .weight(600)
-                                                            .color(color)
-                                                            .ellipsis(true);
-                                                        row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
-                                                            column(cx).width(0.).grow(1.) + |cx| {
-                                                                column(cx)
-                                                                    .width_percent(ratio)
-                                                                    .min_width(8.)
-                                                                    .height(6.)
-                                                                    .radius(999.)
-                                                                    .background(color)
-                                                                    .transition(260)
-                                                                    .end();
+                                if totals.is_empty() {
+                                    column(cx).width_percent(100.).padding_y(24.).align(Align::Center) + |cx| {
+                                        text(cx, tr(zh, "此时间段没有游玩记录", "No playtime for this period"))
+                                            .color(Color::Muted)
+                                            .font_size(13);
+                                    };
+                                } else {
+                                    let reveal = chart_hover
+                                        .filter(|_| chart_hover != previous_chart_hover)
+                                        .and_then(|id| totals.iter().position(|(game, _)| games[*game].id == id));
+                                    virtual_list(cx, totals.len(), 56.)
+                                        .width_percent(100.)
+                                        .fill()
+                                        .reveal(reveal)
+                                        .rows(
+                                            |index| u64::from(games[totals[index].0].id),
+                                            |cx, index| {
+                                                let (game, seconds) = totals[index];
+                                                let game = &games[game];
+                                                let color = game_color(game);
+                                                let ratio = (100. * seconds as f32 / longest as f32).max(2.);
+                                                let highlighted = chart_hover == Some(game.id);
+                                                let dimmed = chart_hover.is_some() && !highlighted;
+                                                let hover_bg =
+                                                    Color::Literal(if dark { 0x1f2937 } else { 0xf1f5f9 });
+                                                row(cx)
+                                                    .width_percent(100.)
+                                                    .height(52.)
+                                                    .padding_x(8.)
+                                                    .padding_y(6.)
+                                                    .radius(8.)
+                                                    .gap(12.)
+                                                    .align(Align::Center)
+                                                    .background(hover_bg)
+                                                    .background_alpha(if highlighted || previous_row_hover == Some(game.id) { 1. } else { 0. })
+                                                    .opacity(if dimmed { 0.4 } else { 1. })
+                                                    .transition(140)
+                                                    + |cx| {
+                                                        if cx.hovered_within() {
+                                                            row_hover = Some(game.id);
+                                                        }
+                                                        // 36x36 rounded cover thumbnail
+                                                        column(cx)
+                                                            .square(36.)
+                                                            .radius(6.)
+                                                            .clip(true)
+                                                            .shrink(0.)
+                                                            + |cx| {
+                                                                if cx.in_view(0., [0.; 4]) {
+                                                                    library::cover(cx, game, &mut self.cover_cache, 36., 36.);
+                                                                }
                                                             };
-                                                            text(cx, catalog::duration(seconds as i64))
-                                                                .font_size(11)
-                                                                .color(Color::Muted)
-                                                                .tabular_nums(true)
-                                                                .no_wrap();
-                                                        };
-                                                    };
 
-                                                    // Direct inline edit button
-                                                    if self.backend.is_some()
-                                                        && tooltip(
-                                                            cx,
-                                                            tr(zh, "编辑每日时长", "Edit daily playtime"),
-                                                        )
-                                                        .children(|cx| {
-                                                            button_base(
+                                                        // Game name + thin progress bar + duration
+                                                        column(cx).width(0.).grow(1.).gap(5.) + |cx| {
+                                                            text(cx, &game.name)
+                                                                .width_percent(100.)
+                                                                .font_size(13)
+                                                                .weight(600)
+                                                                .color(color)
+                                                                .ellipsis(true);
+                                                            row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+                                                                column(cx).width(0.).grow(1.) + |cx| {
+                                                                    let width = cx.animate("stats.row-width", ratio, bar_motion);
+                                                                    column(cx)
+                                                                        .width_percent(width)
+                                                                        .min_width(8.)
+                                                                        .height(6.)
+                                                                        .radius(999.)
+                                                                        .background(color)
+                                                                        .transition(260)
+                                                                        .end();
+                                                                };
+                                                                text(cx, catalog::duration(seconds as i64))
+                                                                    .font_size(11)
+                                                                    .color(Color::Muted)
+                                                                    .tabular_nums(true)
+                                                                    .no_wrap();
+                                                            };
+                                                        };
+
+                                                        // Direct inline edit button
+                                                        if self.backend.is_some()
+                                                            && tooltip(
                                                                 cx,
                                                                 tr(zh, "编辑每日时长", "Edit daily playtime"),
                                                             )
-                                                            .width(28.)
-                                                            .height(28.)
-                                                            .radius(6.)
                                                             .children(|cx| {
-                                                                let btn_hovered = cx.hovered();
-                                                                row(cx)
-                                                                    .width_percent(100.)
-                                                                    .height_percent(100.)
-                                                                    .radius(6.)
-                                                                    .align(Align::Center)
-                                                                    .justify(Justify::Center)
-                                                                    .background(Color::Control)
-                                                                    .background_alpha(if btn_hovered { 1. } else { 0. })
-                                                                    + |cx| {
-                                                                        icon(cx, &icons::PENCIL)
-                                                                            .size(14., 14.)
-                                                                            .color(if btn_hovered {
-                                                                                Color::Info
-                                                                            } else {
-                                                                                Color::Muted
-                                                                            });
-                                                                    };
+                                                                button_base(
+                                                                    cx,
+                                                                    tr(zh, "编辑每日时长", "Edit daily playtime"),
+                                                                )
+                                                                .width(28.)
+                                                                .height(28.)
+                                                                .radius(6.)
+                                                                .children(|cx| {
+                                                                    let btn_hovered = cx.hovered();
+                                                                    row(cx)
+                                                                        .width_percent(100.)
+                                                                        .height_percent(100.)
+                                                                        .radius(6.)
+                                                                        .align(Align::Center)
+                                                                        .justify(Justify::Center)
+                                                                        .background(Color::Control)
+                                                                        .background_alpha(if btn_hovered { 1. } else { 0. })
+                                                                        + |cx| {
+                                                                            icon(cx, &icons::PENCIL)
+                                                                                .size(14., 14.)
+                                                                                .color(if btn_hovered {
+                                                                                    Color::Info
+                                                                                } else {
+                                                                                    Color::Muted
+                                                                                });
+                                                                        };
+                                                                })
+                                                                .response
+                                                                .clicked()
                                                             })
-                                                            .response
-                                                            .clicked()
-                                                        })
-                                                        .inner
-                                                    {
-                                                        edit_game = Some(game.id);
-                                                    }
-                                                };
-                                        });
-                                    }
-                                };
+                                                            .inner
+                                                        {
+                                                            edit_game = Some(game.id);
+                                                        }
+                                                    };
+                                            },
+                                        );
+                                }
                             };
                     };
                 };
         };
-        self.stat_hover_game = next_hover_game;
+        hover.set((chart_hover, row_hover));
         if let Some(id) = edit_game {
             self.open_daily_stats(id, date);
         }
@@ -1201,7 +1158,7 @@ pub(super) fn section_card(
     title: &str,
     content: impl FnOnce(&mut UiContext),
 ) {
-    column(cx).width_percent(100.).gap(8.)
+    column(cx).width_percent(100.).shrink(0.).gap(8.)
         + |cx| {
             text(cx, title)
                 .font_size(12)
@@ -1252,6 +1209,101 @@ pub(super) fn setting_row(
                     control(cx);
                 };
         };
+}
+
+pub(super) struct DeviceEditor {
+    name: String,
+    variables: Vec<(String, String)>,
+    original_name: String,
+    original_variables: Vec<(String, String)>,
+    error: Option<String>,
+}
+
+impl DeviceEditor {
+    pub(super) fn is_dirty(&self) -> bool {
+        self.original_name != self.name || self.original_variables != self.variables
+    }
+
+    fn load() -> Self {
+        let config = galgame_core::db::CONFIG.lock();
+        let device = config.get_device();
+        let name = device.map(|device| device.name.clone()).unwrap_or_default();
+        let variables: Vec<_> = device
+            .into_iter()
+            .flat_map(|device| &device.variables)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        Self {
+            original_name: name.clone(),
+            original_variables: variables.clone(),
+            name,
+            variables,
+            error: None,
+        }
+    }
+}
+
+pub(super) struct StatisticsPeriod {
+    key: (usize, NaiveDate),
+    daily: Vec<u64>,
+    series: Vec<Vec<(usize, u64, Color)>>,
+    totals: Vec<(usize, u64)>,
+    maximum: u64,
+    total: u64,
+}
+
+impl StatisticsPeriod {
+    fn build(games: &[Game], range: usize, start: NaiveDate, end: NaiveDate, bins: usize) -> Self {
+        let mut daily = vec![0_u64; bins];
+        let mut series = vec![Vec::new(); bins];
+        let mut totals = Vec::new();
+        for (index, game) in games.iter().enumerate() {
+            let mut total = 0_u64;
+            let mut by_month = [0_u64; 12];
+            for (key, seconds) in &game.daily_playtime {
+                if let Ok(day) = key.parse::<NaiveDate>()
+                    && (start..end).contains(&day)
+                {
+                    let bin = if range == 2 {
+                        day.month0() as usize
+                    } else {
+                        (day - start).num_days() as usize
+                    };
+                    let seconds = u64::from(*seconds);
+                    daily[bin] += seconds;
+                    if range == 2 {
+                        by_month[bin] += seconds;
+                    } else if seconds != 0 {
+                        series[bin].push((index, seconds, game_color(game)));
+                    }
+                    total += seconds;
+                }
+            }
+            if total > 0 {
+                if range == 2 {
+                    let color = game_color(game);
+                    for (month, seconds) in by_month.into_iter().enumerate() {
+                        if seconds != 0 {
+                            series[month].push((index, seconds, color));
+                        }
+                    }
+                }
+                totals.push((index, total));
+            }
+        }
+        totals.sort_by_key(|(_, total)| std::cmp::Reverse(*total));
+
+        let maximum = daily.iter().copied().max().unwrap_or(0).max(3600);
+        let total = daily.iter().sum();
+        Self {
+            key: (range, start),
+            daily,
+            series,
+            totals,
+            maximum,
+            total,
+        }
+    }
 }
 
 fn game_color(game: &Game) -> Color {

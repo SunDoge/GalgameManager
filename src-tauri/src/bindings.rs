@@ -543,8 +543,7 @@ mod tests {
     }
 }
 
-/// Fields edited by the native library form. Session statistics and plugin
-/// configuration are owned by the backend and survive edits to these fields.
+/// Fields edited by the native library form. Optional updates preserve backend-owned state.
 pub struct GameEdit {
     pub id: Option<u32>,
     pub name: String,
@@ -554,6 +553,13 @@ pub struct GameEdit {
     pub plugins: Option<Vec<crate::plugin::PluginInstance>>,
     pub steam: Option<crate::steam::SteamInfo>,
     pub playtime_minutes: Option<u32>,
+    pub dates: GameEditDates,
+}
+
+#[derive(Default)]
+pub struct GameEditDates {
+    pub added: Option<chrono::DateTime<Utc>>,
+    pub last_played: Option<Option<chrono::DateTime<Utc>>>,
 }
 
 pub fn edit_game(host: &Host, edit: GameEdit) -> Result<u32> {
@@ -605,6 +611,12 @@ pub fn edit_game(host: &Host, edit: GameEdit) -> Result<u32> {
         )
         .expect("u32 minutes and normalized subseconds fit in TimeDelta");
     }
+    if let Some(added) = edit.dates.added {
+        game.added_time = added;
+    }
+    if let Some(last_played) = edit.dates.last_played {
+        game.last_played_time = last_played;
+    }
     if let Some(plugins) = edit.plugins {
         game.plugins = plugins;
     }
@@ -635,20 +647,41 @@ pub fn set_daily_playtime(
     date: chrono::NaiveDate,
     seconds: u32,
 ) -> Result<()> {
+    set_daily_playtimes(host, id, [(date, seconds)].into())
+}
+
+/// Apply all changed dates under one lock and update the total by their net difference.
+pub fn set_daily_playtimes(
+    host: &Host,
+    id: u32,
+    changes: std::collections::BTreeMap<chrono::NaiveDate, u32>,
+) -> Result<()> {
+    if changes.is_empty() {
+        return Ok(());
+    }
     let mut config = CONFIG.lock();
     let game = config.get_game_by_id_mut(id)?;
-    let date = date.to_string();
-    let previous = game.daily_playtime.get(&date).copied().unwrap_or_default();
-    let delta = chrono::TimeDelta::seconds(i64::from(seconds) - i64::from(previous));
-    let total = game
-        .use_time
-        .checked_add(&delta)
+    let changes: Vec<_> = changes
+        .into_iter()
+        .map(|(date, seconds)| (date.to_string(), seconds))
+        .collect();
+    let delta = changes
+        .iter()
+        .try_fold(0_i64, |delta, (date, seconds)| {
+            let previous = game.daily_playtime.get(date).copied().unwrap_or_default();
+            delta.checked_add(i64::from(*seconds) - i64::from(previous))
+        })
+        .and_then(chrono::TimeDelta::try_seconds);
+    let total = delta
+        .and_then(|delta| game.use_time.checked_add(&delta))
         .ok_or_else(|| Error::Cloned("Playtime is out of range".into()))?;
     game.use_time = total.max(chrono::TimeDelta::zero());
-    if seconds == 0 {
-        game.daily_playtime.remove(&date);
-    } else {
-        game.daily_playtime.insert(date, seconds);
+    for (date, seconds) in changes {
+        if seconds == 0 {
+            game.daily_playtime.remove(&date);
+        } else {
+            game.daily_playtime.insert(date, seconds);
+        }
     }
     config.force_save_and_emit(host)
 }

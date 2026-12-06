@@ -143,7 +143,7 @@ pub struct PluginMetadatas {
 }
 
 impl PluginMetadatas {
-    pub(crate) fn defaults_for_new_game(&self) -> Vec<PluginInstance> {
+    pub fn defaults_for_new_game(&self) -> Vec<PluginInstance> {
         let mut plugins = Vec::new();
         macro_rules! include_default {
             ($field:ident, $variant:ident) => {

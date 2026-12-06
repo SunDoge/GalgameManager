@@ -1,12 +1,10 @@
+use std::path::{Path, PathBuf};
+
 use easy_strfmt::strfmt;
 use indexmap::IndexMap;
-use plico::ImageAsset;
 use serde::Deserialize;
-use std::{
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-};
+
+use crate::covers::Cover;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -26,18 +24,19 @@ pub struct Game {
     pub(crate) image_sha256: Option<String>,
     pub save_paths: Vec<String>,
     pub use_time: (i64, u32),
+    pub added_time: Option<chrono::DateTime<chrono::Utc>>,
     pub last_played_time: Option<String>,
     pub cover_color: Option<String>,
     pub daily_playtime: std::collections::BTreeMap<String, u32>,
     #[serde(skip)]
-    pub cover: Option<ImageAsset>,
+    pub cover: Option<Cover>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Device {
     pub name: String,
-    uid: String,
+    pub uid: String,
     pub variables: IndexMap<String, String>,
 }
 
@@ -68,6 +67,7 @@ impl Default for Settings {
 pub struct Launch {
     pub precision_mode: bool,
     pub daily_stat: bool,
+    pub day_start: u32,
 }
 
 impl Default for Launch {
@@ -75,7 +75,15 @@ impl Default for Launch {
         Self {
             precision_mode: true,
             daily_stat: true,
+            day_start: 0,
         }
+    }
+}
+
+impl Launch {
+    pub fn logical_today(&self) -> chrono::NaiveDate {
+        (chrono::Local::now() - chrono::TimeDelta::seconds(i64::from(self.day_start.min(86_399))))
+            .date_naive()
     }
 }
 
@@ -104,6 +112,7 @@ impl StorageProvider {
             Self::S3 => 3,
         }
     }
+
     pub fn from_selection(value: usize) -> Self {
         [Self::None, Self::Local, Self::WebDav, Self::S3]
             .into_iter()
@@ -165,23 +174,6 @@ impl Catalog {
             })
             .collect()
     }
-}
-
-pub fn read_cover(paths: &[PathBuf]) -> Option<ImageAsset> {
-    const MAX_BYTES: u64 = 8 * 1024 * 1024;
-    paths.iter().find_map(|path| {
-        if !path.metadata().ok()?.is_file() {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        File::open(path)
-            .ok()?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() as u64 <= MAX_BYTES && !bytes.is_empty())
-            .then(|| ImageAsset::from_bytes(&bytes))
-    })
 }
 
 pub fn duration(seconds: i64) -> String {

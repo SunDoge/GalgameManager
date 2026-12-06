@@ -317,7 +317,7 @@ function xdo(...args: (number | string)[]) {
 }
 
 if (mode === 'screenshots') {
-  const app = await startApp('screenshots', ['--demo'])
+  const app = await startApp('screenshots', ['--demo', '--demo-games', '8'])
   try {
     await delay(900)
     const id = app.window

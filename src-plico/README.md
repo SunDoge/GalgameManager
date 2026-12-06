@@ -7,8 +7,11 @@
 使用 Rust 和 Cargo，在仓库根目录运行以下任一命令。
 
 ```sh
-# 演示模式，使用临时游戏库
-cargo run --locked --manifest-path src-plico/Cargo.toml -- --demo
+# 演示模式，使用含 2,048 款游戏的临时库
+cargo run --release --locked --manifest-path src-plico/Cargo.toml -- --demo
+
+# 用更大的游戏库测试首页封面滚动
+cargo run --release --locked --manifest-path src-plico/Cargo.toml -- --demo-games 4096
 
 # 正常启动
 cargo run --locked --manifest-path src-plico/Cargo.toml
@@ -17,7 +20,7 @@ cargo run --locked --manifest-path src-plico/Cargo.toml
 cargo run --locked --manifest-path src-plico/Cargo.toml -- --profile ./my-library --config /path/to/config.toml
 ```
 
-`--demo` 会创建一次性游戏库。八个虚构游戏有独立封面、游玩历史和存档。点击封面会运行一个约三秒的测试程序，测试程序更新自己的存档，退出后用正常流程写入游玩时长。第一款游戏还会触发执行命令插件。存档同步指向同一临时目录里的本地存储。
+`--demo` 会创建一次性游戏库。首页默认有 2,048 款虚构游戏，窗口标题会显示数量。前八款保留原演示内容，其余条目使用 1536×2048 的封面，从现有素材生成不同裁切，每款游戏各有独立的缩略图缓存键。每次重新启动 Demo 都会创建新的临时库，可用来观察首页首次滚动时的封面加载。`--demo-games 8` 可打开原来的小库。点击封面会运行一个约三秒的测试程序，测试程序更新自己的存档，退出后用正常流程写入游玩时长。第一款游戏还会触发执行命令插件。存档同步指向同一临时目录里的本地存储。
 
 正常模式下，Plico 默认把库、日志和缓存写到 `~/.config/GalgameManager-plico`。可以用 `--profile DIR` 分开多个库。新库可通过 `--config FILE` 导入现有 TOML。如果没有传入文件，首次启动会尝试复制原版配置。此后两个前端各自管理配置，导入的安装、存档和存储路径仍指向配置里的位置。
 

@@ -7,9 +7,10 @@ mod icons;
 mod thumbnails;
 mod ui;
 
+use std::{num::NonZeroU32, path::PathBuf};
+
 use plico_desktop::{Source, WindowOptions};
 use snafu::{ResultExt, Snafu};
-use std::path::PathBuf;
 
 #[derive(usage_rs::Cli)]
 #[usage(bin = "galgamemanager-plico", about = "Native GalgameManager", version)]
@@ -23,6 +24,9 @@ struct Args {
     /// Use a disposable library with fictional covers and executable fixtures.
     #[usage(long)]
     demo: bool,
+    /// Override the number of games in the demo.
+    #[usage(long)]
+    demo_games: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Snafu)]
@@ -40,8 +44,12 @@ fn main() -> Result<(), Error> {
         return demo::run_game().context(ProfileSnafu);
     }
     let args = Args::parse();
+    let demo = args.demo || args.demo_games.is_some();
+    let demo_games = args
+        .demo_games
+        .map_or(demo::DEFAULT_GAME_COUNT, NonZeroU32::get);
     let original = catalog::default_config();
-    let temp = if args.demo { Some(tempfile::tempdir().context(ProfileSnafu)?) } else { None };
+    let temp = if demo { Some(tempfile::tempdir().context(ProfileSnafu)?) } else { None };
     let root = if let Some(temp) = &temp {
         temp.path().canonicalize().context(ProfileSnafu)?
     } else if let Some(profile) = args.profile {
@@ -51,27 +59,29 @@ fn main() -> Result<(), Error> {
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".config/GalgameManager-plico")
     };
-    let seed = if args.demo {
+    let seed = if demo {
         let executable = std::env::current_exe().context(ProfileSnafu)?;
-        Some(demo::seed(&root, &executable).context(ProfileSnafu)?)
+        Some(demo::seed(&root, &executable, demo_games).context(ProfileSnafu)?)
     } else {
         None
     };
-    let import =
-        if args.demo { None } else { args.config.or_else(|| original.filter(|p| p.is_file())) };
+    let import = if demo { None } else { args.config.or_else(|| original.filter(|p| p.is_file())) };
     let backend =
         backend::Backend::start(root.clone(), import.as_deref(), seed).context(BackendSnafu)?;
     let catalog = backend.catalog().context(BackendSnafu)?;
     let mut view = ui::Manager::new(catalog, Some(&root.join("config.toml")));
     view.connect(backend);
+    let title = if demo {
+        format!("GalgameManager · Demo ({demo_games})")
+    } else {
+        "GalgameManager".into()
+    };
     let options = WindowOptions::new()
-        .title(if args.demo { "GalgameManager · Demo" } else { "GalgameManager" })
+        .title(title)
         .initial_inner_size(1040, 750)
         .min_inner_size(620, 520);
     let mut event_loop = plico_desktop::EventLoopOptions::default();
-    if !args.demo
-        && let Some((client, extension)) = tray()
-    {
+    if !demo && let Some((client, extension)) = tray() {
         view.connect_tray(client);
         event_loop.extensions.push(Box::new(extension));
     }

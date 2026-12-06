@@ -33,10 +33,10 @@
 ```sh
 git clone --branch feat/plico-desktop https://github.com/SunDoge/GalgameManager.git
 cd GalgameManager
-cargo run --locked --manifest-path src-plico/Cargo.toml -- --demo
+cargo run --release --locked --manifest-path src-plico/Cargo.toml -- --demo
 ```
 
-已检出该分支时，直接在仓库根目录执行 `cargo run` 那一行。演示模式使用临时游戏库。正常启动、导入配置和指定独立游戏库的完整命令见 [Plico 桌面预览](./src-plico/README.md)。
+已检出该分支时，直接在仓库根目录执行 `cargo run` 那一行。演示模式使用含 2,048 款游戏的临时库，可直接在首页连续滚动测试封面加载。正常启动、导入配置和指定独立游戏库的完整命令见 [Plico 桌面预览](./src-plico/README.md)。
 
 ## Screenshots
 

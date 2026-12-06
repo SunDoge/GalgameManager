@@ -1,7 +1,7 @@
 //! Local, disposable game library. The fixture processes never start a real game.
 use std::{fs, io, path::Path, time::Duration};
 
-use chrono::{DateTime, Datelike, Days, TimeDelta, Utc};
+use chrono::{DateTime, Days, Local, TimeDelta, Utc};
 use galgame_core::{
     db::{Config, Game, settings::StorageProvider},
     plugin::{ExecuteGameConfig, ExecutePhase, PluginInstance},
@@ -23,6 +23,8 @@ pub const DEFAULT_GAME_COUNT: u32 = 2048;
 include!(concat!(env!("OUT_DIR"), "/demo_covers.rs"));
 
 const FIXTURE_PROGRAM: &str = "galgame-demo-game";
+const HISTORY_DAYS: u64 = 4 * 365;
+const SESSION_OFFSETS: [u64; 4] = [0, 2, 6, 13];
 
 pub fn is_game_process() -> bool {
     std::env::args_os().next().is_some_and(|arg| {
@@ -126,15 +128,16 @@ fn prepare_covers(root: &Path, count: usize) -> io::Result<Vec<String>> {
 }
 
 fn generated_game(id: u32, now: DateTime<Utc>) -> crate::catalog::Game {
-    let today = now.date_naive();
-    let latest = id % today.day().min(14);
-    let daily_playtime = (0..12)
-        .map(|week| {
-            let offset = latest + week * (7 + id % 13);
+    let today = now.with_timezone(&Local).date_naive();
+    // A coprime stride distributes neighboring games across the history window.
+    let latest = u64::from(id) * 379 % HISTORY_DAYS;
+    let daily_playtime = SESSION_OFFSETS
+        .into_iter()
+        .map(|offset| {
             let day = today
-                .checked_sub_days(Days::new(u64::from(offset)))
+                .checked_sub_days(Days::new(latest + offset))
                 .unwrap_or(today);
-            let seconds = 600 + (id % 91 * 193 + week * 463) % 7200;
+            let seconds = 600 + (id % 91 * 193 + offset as u32 * 463) % 7200;
             (day.to_string(), seconds)
         })
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -142,7 +145,7 @@ fn generated_game(id: u32, now: DateTime<Utc>) -> crate::catalog::Game {
         id,
         name: format!("Demo {id:04}"),
         use_time: (daily_playtime.values().copied().map(i64::from).sum(), 0),
-        last_played_time: Some((now - TimeDelta::days(i64::from(latest))).to_rfc3339()),
+        last_played_time: Some((now - TimeDelta::days(latest as i64)).to_rfc3339()),
         daily_playtime,
         ..Default::default()
     }
@@ -163,7 +166,7 @@ mod tests {
         assert_eq!(config.games[0].name, "星海来信");
         let last = &config.games[8];
         assert_eq!(last.id, 8);
-        assert_eq!(last.daily_playtime.len(), 12);
+        assert_eq!(last.daily_playtime.len(), SESSION_OFFSETS.len());
         let path = last.image_url.as_deref().unwrap();
         assert_eq!(fs::read(path).unwrap(), LARGE_COVERS[0][0]);
         assert_eq!(config.games[40].image_url, last.image_url);
@@ -171,5 +174,20 @@ mod tests {
             fs::read_dir(root.path().join("covers")).unwrap().count(),
             40
         );
+    }
+
+    #[test]
+    fn generated_playtime_stays_sparse_at_default_library_size() {
+        let now: DateTime<Utc> = "2026-12-01T12:00:00Z".parse().unwrap();
+        let today = now.with_timezone(&Local).date_naive().to_string();
+        let mut sessions_by_day = std::collections::BTreeMap::new();
+        for id in COVERS.len() as u32..DEFAULT_GAME_COUNT {
+            for date in generated_game(id, now).daily_playtime.into_keys() {
+                *sessions_by_day.entry(date).or_insert(0) += 1;
+            }
+        }
+        assert_eq!(sessions_by_day.keys().last(), Some(&today));
+        assert!(sessions_by_day.len() >= HISTORY_DAYS as usize);
+        assert!(sessions_by_day.values().all(|&sessions| sessions <= 8));
     }
 }

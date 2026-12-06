@@ -62,3 +62,31 @@ jobs:
       - name: Format check (rustfmt)
         working-directory: src-tauri
         run: cargo fmt --check
+
+  check-plico:
+    name: Plico tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Plico system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpango1.0-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libwayland-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Configure Rust dependency caching
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-plico
+
+      - name: Run Plico tests
+        run: cargo test --locked --manifest-path src-plico/Cargo.toml

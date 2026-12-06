@@ -21,7 +21,7 @@ cargo run --locked --manifest-path src-plico/Cargo.toml -- --profile ./my-librar
 
 正常模式下，Plico 默认把库、日志和缓存写到 `~/.config/GalgameManager-plico`。可以用 `--profile DIR` 分开多个库。新库可通过 `--config FILE` 导入现有 TOML。如果没有传入文件，首次启动会尝试复制原版配置。此后两个前端各自管理配置，导入的安装、存档和存储路径仍指向配置里的位置。
 
-Plico 可编辑游戏库，启动游戏并计时，管理本地和远端存档，设置存储和设备变量，以及使用 Windows Steam 导入。插件页可调整全局开关和新游戏的默认参数，单游戏插件配置用 JSON 编辑。游戏编辑器支持 VNDB 封面查询和修改累计时长，统计页可修改某天记录。
+Plico 可编辑游戏库，启动游戏并计时，管理本地和远端存档，设置存储和设备变量，以及使用 Windows Steam 导入。插件页可通过表单调整全局开关和新游戏的默认参数，游戏编辑器可配置单个游戏的插件、查询 VNDB 封面和修改累计时长。统计页支持批量编辑每日记录。
 
 配置了存储后，正常模式启动时会安全拉取配置，并按设置间隔安全上传。间隔为 0 可关闭自动上传。手动同步默认检查冲突，需要覆盖时再使用设置里的强制操作并确认。Demo 使用临时存储，只响应用户手动发起的配置同步。
 
@@ -33,3 +33,23 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features -
 ```
 
 后端用例只使用临时目录、短时测试进程和本地存储，覆盖插件 hook、计时、备份、上传、删除本地副本、下载、恢复、封面缓存、配置写回和每日时长编辑。它也验证了切换压缩格式后，旧备份仍可恢复。
+
+### 原生窗口截图与帧间隔
+
+在已解锁的 Linux x86-64 X11 会话中运行。需要 Node.js 26.1+、`xdotool`、ImageMagick 和 `libXpresent.so.1`。
+
+```sh
+cargo build --locked --release --manifest-path src-plico/Cargo.toml
+node src-plico/tests/desktop-perf.ts screenshots src-plico/target/release/galgamemanager-plico ./artifacts/plico
+node src-plico/tests/desktop-perf.ts measure src-plico/target/release/galgamemanager-plico ./artifacts/plico 3
+```
+
+截图使用演示库。帧间隔测试创建 512 款游戏的临时库，持续滚动首页和统计排行，以 X11 Present 完成事件的时间戳统计帧间隔。输出目录内包含截图、显卡日志、逐帧数据和统计结果。空闲时段不计入滚动帧率。测试高刷新率时，将刷新率作为最后一个参数传入，例如 `3 120` 表示以约 120 次滚轮输入每秒运行三轮。
+
+## 滚动性能复测
+
+以下 Release 测试使用 512 项游戏库和 8 张已解码的封面，通过滚轮事件驱动实际游戏库页面，并读取离屏 GPU 时间。Intel ARL 核显在 960×740 下的 GPU 中位耗时从约 6.3 ms 降到 2.8 ms。测试计时不包含窗口合成或显示器呈现。
+
+```sh
+PLICO_GPU_TIMER=1 cargo test --locked --manifest-path src-plico/Cargo.toml --release profile_library_scroll -- --ignored --nocapture
+```

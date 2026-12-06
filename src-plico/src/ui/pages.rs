@@ -566,7 +566,9 @@ impl Manager {
         };
         let editor = self.device_editor.get_or_insert_with(DeviceEditor::load);
         let uid = *galgame_core::db::device::DEVICE_UID;
-        let name_width = (cx.viewport_width() * 0.3).clamp(100., 250.);
+        let [width, height] = cx.viewport_size();
+        let name_width = (width * 0.3).clamp(100., 250.);
+        let variable_rows = (((height - 330.) / (CONTROL_H + 8.)) as usize).clamp(3, 10);
         section_card(cx, dark, tr(zh, "设备信息", "Device information"), |cx| {
             setting_row(cx, dark, tr(zh, "设备名称", "Device name"), None, false, |cx| {
                 text_input_string(cx, tr(zh, "设备名称", "Device name"), &mut editor.name)
@@ -581,7 +583,7 @@ impl Manager {
         let mut saved = false;
         section_card(cx, dark, tr(zh, "路径变量", "Path variables"), |cx| {
             column(cx).width_percent(100.).padding(12.).gap(8.) + |cx| {
-                plugin_editor::pairs_editor(cx, &mut editor.variables, zh, tr(zh, "在路径中使用 {变量名}", "Use {variable} in paths"), tr(zh, "添加变量", "Add variable"), tr(zh, "变量名", "Variable name"), |cx, value| {
+                plugin_editor::pairs_editor(cx, &mut editor.variables, zh, tr(zh, "在路径中使用 {变量名}", "Use {variable} in paths"), tr(zh, "添加变量", "Add variable"), tr(zh, "变量名", "Variable name"), Some(variable_rows), |cx, value| {
                     let label = tr(zh, "变量值", "Variable value");
                     text_input_string(cx, label, value).placeholder(label).width_percent(100.).height(CONTROL_H);
                 });

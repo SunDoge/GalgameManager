@@ -56,7 +56,9 @@ interface Presentation {
 async function click(window: string, x: number, y: number) {
   move(window, x, y)
   await delay(240)
-  xdo('click', 1)
+  xdo('mousedown', 1)
+  await delay(40)
+  xdo('mouseup', 1)
   await delay(450)
 }
 
@@ -91,6 +93,11 @@ function fixture() {
   })
   const day = new Date().toISOString().slice(0, 10)
   let config = '[settings.appearance]\nlanguage = "zh-CN"\ntheme = "dark"\n'
+  const uid = readFileSync('/etc/machine-id', 'utf8').trim()
+  config += `\n[[devices]]\nuid = ${JSON.stringify(uid)}\nname = "Perf device"\n[devices.variables]\n`
+  for (let index = 0; index < 128; index++) {
+    config += `path_${index} = "/games/library-${index}"\n`
+  }
   for (let index = 0; index < 512; index++) {
     const image = join(covers, `game-${index}.jpg`)
     writeFileSync(
@@ -113,18 +120,23 @@ async function measure(
   name: string,
   x: number,
   y: number,
-  scrollUp = false
+  scrollUp = false,
+  reverseEvery?: number
 ) {
   move(window, x, y)
-  const start = performance.now()
-  const input = spawn('xdotool', [
+  await delay(120)
+  const ticks = Math.round((130 * inputHz) / 60)
+  const burst = reverseEvery ?? ticks
+  const actions = Array.from({ length: Math.ceil(ticks / burst) }, (_, index) => [
     'click',
     '--repeat',
-    String(Math.round((130 * inputHz) / 60)),
+    String(Math.min(burst, ticks - index * burst)),
     '--delay',
     String(Math.round(1000 / inputHz)),
-    scrollUp ? '4' : '5'
-  ])
+    (index % 2 === 0 ? scrollUp : !scrollUp) ? '4' : '5'
+  ]).flat()
+  const start = performance.now()
+  const input = spawn('xdotool', actions)
   if ((await completion(input)) !== 0) throw new Error('Scroll input failed')
   const end = performance.now()
   await delay(180)
@@ -393,6 +405,32 @@ if (mode === 'screenshots') {
               625
             )
           )
+          await click(app.window, 55, 187)
+          await click(app.window, 570, 77)
+          scenarios.push(
+            await measure(
+              app.window,
+              observer.samples,
+              `settings-device-scroll${suffix}`,
+              840,
+              534,
+              false,
+              24
+            )
+          )
+          xdo('windowsize', app.window, width, 520)
+          await click(app.window, 463, 77)
+          scenarios.push(
+            await measure(
+              app.window,
+              observer.samples,
+              `settings-general-scroll${suffix}`,
+              840,
+              350,
+              false,
+              4
+            )
+          )
         } finally {
           observer.stop()
         }
@@ -413,4 +451,15 @@ if (mode === 'screenshots') {
   }
   writeFileSync(join(output, 'performance.json'), JSON.stringify(reports, null, 2) + '\n')
   console.log(JSON.stringify(reports, null, 2))
+  const slowSettings = reports.filter(
+    report =>
+      report.scenario.startsWith('settings-') &&
+      (report.presentationsPerSecond < inputHz * 0.85 ||
+        (report.presentationIntervals?.p95Ms ?? Infinity) > 2000 / inputHz)
+  )
+  if (slowSettings.length > 0) {
+    throw new Error(
+      `Settings scroll missed its frame budget: ${slowSettings.map(report => report.scenario).join(', ')}`
+    )
+  }
 }

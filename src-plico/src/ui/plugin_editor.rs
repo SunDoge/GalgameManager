@@ -186,7 +186,7 @@ impl PluginDraft {
                 switch(cx, "ESync", &mut config.esync);
                 switch(cx, "FSync", &mut config.fsync);
                 switch(cx, tr(zh, "退出后关闭 wineserver", "Stop wineserver after exit"), &mut config.kill_wineserver_on_exit);
-                pairs_editor(cx, &mut self.dlls, zh, tr(zh, "DLL 覆盖", "DLL overrides"), tr(zh, "添加 DLL", "Add DLL"), tr(zh, "DLL 名称", "DLL name"), |cx, value| {
+                pairs_editor(cx, &mut self.dlls, zh, tr(zh, "DLL 覆盖", "DLL overrides"), tr(zh, "添加 DLL", "Add DLL"), tr(zh, "DLL 名称", "DLL name"), None, |cx, value| {
                     choice(cx, tr(zh, "加载方式", "Load order"), value, &[
                         (DllOverride::Native, tr(zh, "原生", "Native")),
                         (DllOverride::Builtin, tr(zh, "内置", "Builtin")),
@@ -303,6 +303,7 @@ fn environment(cx: &mut UiContext, rows: &mut Vec<(String, String)>, zh: bool) {
         tr(zh, "环境变量", "Environment variables"),
         tr(zh, "添加变量", "Add variable"),
         tr(zh, "变量名", "Variable name"),
+        None,
         |cx, value| {
             let label = tr(zh, "变量值", "Variable value");
             text_input_string(cx, label, value)
@@ -315,27 +316,42 @@ fn environment(cx: &mut UiContext, rows: &mut Vec<(String, String)>, zh: bool) {
 
 #[component]
 #[rustfmt::skip]
-pub(super) fn pairs_editor<T: Default>(cx: &mut UiContext, rows: &mut Vec<(String, T)>, zh: bool, title: &str, add_label: &str, key_label: &str, mut editor: impl FnMut(&mut UiContext, &mut T)) {
+pub(super) fn pairs_editor<T: Default>(cx: &mut UiContext, rows: &mut Vec<(String, T)>, zh: bool, title: &str, add_label: &str, key_label: &str, visible_rows: Option<usize>, mut editor: impl FnMut(&mut UiContext, &mut T)) {
+    let mut added = None;
     row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
         text(cx, title).width(0.).grow(1.).font_size(12);
         if plain_button(cx, add_label, false) {
+            added = Some(rows.len());
             rows.push((String::new(), T::default()));
         }
     };
     if rows.is_empty() {
         text(cx, tr(zh, "无", "None")).color(Color::Muted).font_size(12);
+        return;
     }
     let mut remove = None;
-    for (index, (key, value)) in rows.iter_mut().enumerate() {
-        cx.keyed(index as u64, |cx| {
-            row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
-                text_input_string(cx, key_label, key).placeholder(key_label).width(115.).height(CONTROL_H);
-                column(cx).width(0.).grow(1.) + |cx| editor(cx, value);
-                if icon_text_button(cx, &icons::TRASH, tr(zh, "移除", "Remove"), ButtonTone::Danger, false) {
-                    remove = Some(index);
-                }
-            };
-        });
+    let rows_len = rows.len();
+    let mut render_row = |cx: &mut UiContext, index: usize| {
+        let (key, value) = &mut rows[index];
+        row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+            text_input_string(cx, key_label, key).placeholder(key_label).width(115.).height(CONTROL_H);
+            column(cx).width(0.).grow(1.) + |cx| editor(cx, value);
+            if icon_text_button(cx, &icons::TRASH, tr(zh, "移除", "Remove"), ButtonTone::Danger, false) {
+                remove = Some(index);
+            }
+        };
+    };
+    if let Some(visible_rows) = visible_rows {
+        let stride = CONTROL_H + 8.;
+        virtual_list(cx, rows_len, stride)
+            .width_percent(100.)
+            .height(visible_rows.min(rows_len) as f32 * stride)
+            .reveal(added)
+            .rows(|index| index as u64, render_row);
+    } else {
+        for index in 0..rows_len {
+            cx.keyed(index as u64, |cx| render_row(cx, index));
+        }
     }
     if let Some(index) = remove {
         rows.remove(index);

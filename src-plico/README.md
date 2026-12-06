@@ -47,7 +47,7 @@ node src-plico/tests/desktop-perf.ts screenshots src-plico/target/release/galgam
 node src-plico/tests/desktop-perf.ts measure src-plico/target/release/galgamemanager-plico ./artifacts/plico 3
 ```
 
-截图使用演示库。帧间隔测试创建 512 款游戏的临时库，持续滚动首页和统计排行，以 X11 Present 完成事件的时间戳统计帧间隔。输出目录内包含截图、显卡日志、逐帧数据和统计结果。空闲时段不计入滚动帧率。测试高刷新率时，将刷新率作为最后一个参数传入，例如 `3 120` 表示以约 120 次滚轮输入每秒运行三轮。
+截图使用演示库，包含统计图的悬浮信息。帧间隔测试创建有 512 款游戏和 128 条设备路径变量的临时配置，持续滚动首页、统计排行以及设置的通用和设备页，以 X11 Present 完成事件的时间戳统计帧间隔。设置页如果低于指定刷新率的 85%，或 P95 帧间隔超过两个刷新周期，命令会退出失败。输出目录内包含截图、显卡日志、逐帧数据和统计结果。在对应刷新率的显示会话中传入目标值，例如 `3 120` 表示以约 120 次滚轮输入每秒运行三轮。
 
 ## 滚动性能复测
 

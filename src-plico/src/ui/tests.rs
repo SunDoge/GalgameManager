@@ -285,18 +285,23 @@ fn hovering_a_statistics_segment_reveals_the_matching_game_row() {
     const LAST_GAME: u32 = 255;
     let catalog = Catalog {
         games: (0..=LAST_GAME)
-            .map(|id| Game {
-                id,
-                name: format!("Fixture {id:03}"),
-                daily_playtime: [(
+            .map(|id| {
+                let mut daily_playtime = std::collections::BTreeMap::from([(
                     format!(
                         "2026-04-{:02}",
                         if id == LAST_GAME { 20 } else { id % 19 + 1 }
                     ),
                     if id == LAST_GAME { 1800 } else { 3600 },
-                )]
-                .into(),
-                ..Game::default()
+                )]);
+                if id == 0 {
+                    daily_playtime.insert("2026-04-20".into(), 900);
+                }
+                Game {
+                    id,
+                    name: format!("Fixture {id:03}"),
+                    daily_playtime,
+                    ..Game::default()
+                }
             })
             .collect(),
         ..Catalog::default()
@@ -322,6 +327,23 @@ fn hovering_a_statistics_segment_reveals_the_matching_game_row() {
         ui.advance_frame(std::time::Duration::from_millis(16))
             .unwrap();
     }
+    assert!(ui.has_text("2026-04-20"));
+    assert!(ui.has_text("总计"));
+    assert!(ui.has_text("0h 45m"));
+    assert!(ui.has_text("Fixture 000"));
+    assert!(ui.has_text("0h 15m"));
+    assert!(ui.has_text("0h 30m"));
+
+    // The whole date band should respond, including dates without a bar.
+    ui.move_pointer(
+        f64::from((x0 + x1) / 2. + x1 - x0 + 3.),
+        f64::from((y0 + y1) / 2.),
+    )
+    .unwrap();
+    assert!(ui.has_text("2026-04-21"));
+    assert!(ui.has_text("0h 00m"));
+    ui.move_pointer(20., 20.).unwrap();
+    assert!(!ui.has_text("总计"));
 
     let mut scrolled = ui
         .placed_nodes()

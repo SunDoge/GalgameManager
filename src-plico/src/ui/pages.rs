@@ -709,6 +709,7 @@ impl Manager {
         let games = &self.catalog.games;
 
         let mut edit_game = None;
+        let allow_chart_hover = !self.modal.is_open();
         let hover = cx.state(|| (None::<u32>, None::<u32>));
         let (previous_chart_hover, previous_row_hover) = *hover.read();
         let mut chart_hover = None;
@@ -837,6 +838,7 @@ impl Manager {
                                         .grow(1.)
                                         .height_percent(100.)
                                         + |cx| {
+                                            let gap = if range == 1 { 3. } else { 8. };
                                             // Horizontal reference lines (top & middle)
                                             let grid_color = subtle_border(dark);
                                             column(cx)
@@ -869,24 +871,17 @@ impl Manager {
                                                 .width_percent(100.)
                                                 .height(0.)
                                                 .grow(1.)
-                                                .gap(if range == 1 { 3. } else { 8. })
+                                                .gap(gap)
                                                 .align(Align::End)
                                                 .border_bottom(1., grid_color)
                                                 + |cx| {
                                                     for (index, segments) in series.iter().enumerate() {
-                                                        let bin_total = daily[index];
-                                                        let tip = format!(
-                                                            "{} · {}",
-                                                            bin_tooltip_label(start, range, index, zh),
-                                                            catalog::duration(bin_total as i64),
-                                                        );
                                                         cx.keyed(index as u64, |cx| {
                                                             column(cx)
                                                                 .width(0.)
                                                                 .grow(1.)
                                                                 .height_percent(100.)
                                                                 .justify(Justify::End)
-                                                                .tooltip(tip)
                                                                 + |cx| {
                                                                     for (index, (game_index, seconds, color)) in
                                                                         segments.iter().enumerate()
@@ -906,15 +901,14 @@ impl Manager {
                                                                                 // Tint a single fill without compositing every segment into a layer.
                                                                                 .background_alpha(if dimmed { 0.2 } else { 1. })
                                                                                 .transition(220)
-                                                                                .aria_label(&label)
-                                                                                .tooltip(label);
+                                                                                .aria_label(&label);
                                                                             let segment = if index == 0 {
                                                                                 segment.radius_top(4.)
                                                                             } else {
                                                                                 segment
                                                                             };
                                                                             segment + |cx| {
-                                                                                if cx.hovered_within() {
+                                                                                if allow_chart_hover && cx.hovered_within() {
                                                                                     chart_hover = Some(game.id);
                                                                                 }
                                                                             };
@@ -930,7 +924,7 @@ impl Manager {
                                                 .width_percent(100.)
                                                 .height(20.)
                                                 .padding_top(4.)
-                                                .gap(if range == 1 { 3. } else { 8. })
+                                                .gap(gap)
                                                 .align(Align::Center)
                                                 + |cx| {
                                                     for index in 0..bins {
@@ -954,6 +948,30 @@ impl Manager {
                                                         });
                                                     }
                                                 };
+
+                                            if allow_chart_hover
+                                                && let Some([left, top, right, bottom]) = cx.presentation_bounds()
+                                                && cx.hovered_within()
+                                                && let Some((x, y)) = cx.pointer_position()
+                                            {
+                                                let x = x as f32 - left;
+                                                let y = y as f32 - top;
+                                                let width = right - left;
+                                                let height = bottom - top - 20.;
+                                                if (0. ..width).contains(&x) && (0. ..height).contains(&y) {
+                                                    let step = (width + gap) / bins as f32;
+                                                    let index = (((x + gap / 2.) / step) as usize).min(bins - 1);
+                                                    chart_tooltip(
+                                                        cx, zh, dark, [x, y], [width, height],
+                                                        &bin_tooltip_label(start, range, index, zh),
+                                                        daily[index],
+                                                        series[index].iter().map(|&(game_index, seconds, color)| {
+                                                            let game = &games[game_index];
+                                                            (game.id, game.name.as_str(), seconds, color, chart_hover == Some(game.id))
+                                                        }),
+                                                    );
+                                                }
+                                            }
                                         };
                                 };
                             };
@@ -1394,6 +1412,63 @@ fn bin_tooltip_label(start: NaiveDate, range: usize, index: usize, zh: bool) -> 
             }
         },
     }
+}
+
+#[component]
+#[rustfmt::skip]
+fn chart_tooltip<'a>(
+    cx: &mut UiContext,
+    zh: bool,
+    dark: bool,
+    pointer: [f32; 2],
+    plot_size: [f32; 2],
+    title: &str,
+    total: u64,
+    entries: impl Iterator<Item = (u32, &'a str, u64, Color, bool)>,
+) {
+    let [x, y] = pointer;
+    let [plot_width, plot_height] = plot_size;
+    let mut entries: Vec<_> = entries.collect();
+    // Always show the hovered segment, even in bins with many games.
+    entries.sort_by_key(|&(_, _, seconds, _, active)| (!active, std::cmp::Reverse(seconds)));
+    let max_rows = (((plot_height - 66.) / 21.) as usize).clamp(1, 6);
+    let hidden = entries.len().saturating_sub(max_rows);
+    entries.truncate(max_rows);
+    let width = (plot_width / 2. - 12.).min(350.);
+    let height = 44. + 21. * (entries.len() + usize::from(hidden > 0)) as f32;
+    let left = if x < plot_width / 2. { x + 12. } else { x - 12. - width };
+    column(cx)
+        .position(Position::Absolute)
+        .inset_left(left)
+        .inset_top((y - height / 2.).clamp(0., (plot_height - height).max(0.)))
+        .width(width)
+        .padding(8.)
+        .radius(8.)
+        .background(card_surface(dark))
+        .border(1., subtle_border(dark))
+        .elevation(Elevation::SUBTLE)
+        + |cx| {
+            row(cx).width_percent(100.).align(Align::Center).gap(6.).height(26.) + |cx| {
+                text(cx, title).width(0.).grow(1.).font_size(12).weight(650).ellipsis(true);
+                text(cx, tr(zh, "总计", "Total")).font_size(11).color(Color::Muted).no_wrap();
+                text(cx, catalog::duration(total as i64)).font_size(12).weight(650).tabular_nums(true).no_wrap();
+            };
+            for (id, name, seconds, color, active) in entries {
+                cx.keyed(u64::from(id), |cx| {
+                    let item = row(cx).width_percent(100.).align(Align::Center).gap(6.).height(21.).padding_x(3.);
+                    let item = if active { item.radius(4.).background(subtle_surface(dark)) } else { item };
+                    item + |cx| {
+                        column(cx).width(7.).height(7.).shrink(0.).radius(4.).background(color).end();
+                        text(cx, name).width(0.).grow(1.).ellipsis(true).font_size(12).weight(if active { 700 } else { 400 });
+                        text(cx, catalog::duration(seconds as i64)).font_size(11).tabular_nums(true).no_wrap();
+                    };
+                });
+            }
+            if hidden > 0 {
+                text(cx, if zh { format!("另有 {hidden} 款游戏") } else { format!("{hidden} more games") })
+                    .height(21.).font_size(11).color(Color::Muted).no_wrap();
+            }
+        };
 }
 
 #[component]

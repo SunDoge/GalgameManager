@@ -7,6 +7,8 @@ fn original_routes_and_edit_dialog_settle() {
     let mut catalog = sample_catalog();
     catalog.games.truncate(5);
     let mut ui = Tester::new(Manager::new(catalog, None), 1040, 750).unwrap();
+    let [_, top, _, bottom] = ui.find("名称").unwrap().bounds;
+    assert_eq!(bottom - top, CONTROL_H - 4.);
     ui.click("名称").unwrap();
     assert_eq!(ui.view().sort, 1);
     ui.click("时长").unwrap();
@@ -18,6 +20,8 @@ fn original_routes_and_edit_dialog_settle() {
     ui.click("设置").unwrap();
     assert!(ui.view().page == Page::Settings);
     ui.click("外观").unwrap();
+    let [_, top, _, bottom] = ui.find("浅色").unwrap().bounds;
+    assert_eq!(bottom - top, CONTROL_H - 4.);
     ui.click("浅色").unwrap();
     assert!(!ui.view().dark);
     ui.press_at(48., 32.).unwrap();

@@ -331,14 +331,17 @@ pub(super) fn icon_segmented(
     compact: bool,
 ) -> bool {
     let track_bg = Color::Literal(if dark { 0x111827 } else { 0xe5e7eb });
+    let track_padding = 2.;
+    // Tooltip anchors size to their content, so percentage heights cannot fill the track.
+    let segment_height = CONTROL_H - 2. * track_padding;
     segmented_base(cx, selected, options.len()).track(|t| {
-        t.height(CONTROL_H).padding(2.).gap(2.).radius(8.).background(track_bg)
+        t.height(CONTROL_H).padding(track_padding).gap(2.).radius(8.).background(track_bg)
     }).children(|cx, segments| {
         for (index, &(asset, label)) in options.iter().enumerate() {
             let active = segments.selected() == index;
             cx.keyed(index as u64, |cx| {
                 tooltip(cx, label).children(|cx| {
-                    segments.segment(cx, index, label).style(|btn| btn.height_percent(100.).radius(6.))
+                    segments.segment(cx, index, label).style(|btn| btn.height(segment_height).padding(0.).radius(6.))
                         .children(|cx| {
                         let hovered = cx.hovered();
                         let bg = if active {
@@ -355,7 +358,7 @@ pub(super) fn icon_segmented(
                             Color::Literal(if dark { 0x93c5fd } else { 0x2563eb })
                         } else if hovered { Color::Foreground } else { Color::Muted };
                         row(cx).style(|style| {
-                            style.height_percent(100.).padding_x(if compact { 8. } else { 10. }).radius(6.)
+                            style.height(segment_height).padding_x(if compact { 8. } else { 10. }).radius(6.)
                                 .gap(5.).align(Align::Center).background(bg).background_alpha(bg_alpha)
                                 .transition(140);
                             if active {

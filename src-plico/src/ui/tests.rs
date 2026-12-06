@@ -327,6 +327,14 @@ fn hovering_a_statistics_segment_reveals_the_matching_game_row() {
     let [x0, y0, x1, y1] = segment.bounds;
     ui.move_pointer(f64::from((x0 + x1) / 2.), f64::from((y0 + y1) / 2.))
         .unwrap();
+    ui.advance_frame(std::time::Duration::from_millis(32))
+        .unwrap();
+    assert!(ui.has_text("总计"));
+    assert!(
+        ui.placed_nodes()
+            .iter()
+            .all(|node| node.scroll.offset[1] == 0.)
+    );
     for _ in 0..20 {
         ui.advance_frame(std::time::Duration::from_millis(16))
             .unwrap();
@@ -337,6 +345,13 @@ fn hovering_a_statistics_segment_reveals_the_matching_game_row() {
     assert!(ui.has_text("Fixture 000"));
     assert!(ui.has_text("0h 15m"));
     assert!(ui.has_text("0h 30m"));
+    assert_eq!(
+        ui.placed_nodes()
+            .iter()
+            .filter(|node| node.paint.backdrop_blur > 0.)
+            .count(),
+        1
+    );
 
     // The whole date band should respond, including dates without a bar.
     ui.move_pointer(
@@ -348,6 +363,11 @@ fn hovering_a_statistics_segment_reveals_the_matching_game_row() {
     assert!(ui.has_text("0h 00m"));
     ui.move_pointer(20., 20.).unwrap();
     assert!(!ui.has_text("总计"));
+    assert!(
+        ui.placed_nodes()
+            .iter()
+            .all(|node| node.paint.backdrop_blur == 0.)
+    );
 
     let mut scrolled = ui
         .placed_nodes()

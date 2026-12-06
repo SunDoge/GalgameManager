@@ -678,7 +678,17 @@ impl Manager {
                 let row_height = if compact { 72. } else { 44. };
                 let game = self.catalog.games.iter().find(|game| game.id == draft.id);
                 let today = self.catalog.settings.launch.logical_today();
-                modal(cx, &mut self.modal).width(width).title(tr(zh, "编辑每日时长", "Edit daily playtime")) + |cx| {
+                let panel = card_surface(self.dark);
+                let glass = plico::LiquidGlass {
+                    tint: panel,
+                    tint_opacity: 0.82,
+                    fallback: panel,
+                    refraction: 0.,
+                    rim: 0.25,
+                    bevel: 14.,
+                    ..Default::default()
+                };
+                modal(cx, &mut self.modal).width(width).title(tr(zh, "编辑每日时长", "Edit daily playtime")).material(glass) + |cx| {
                     column(cx).width_percent(100.).gap(12.) + |cx| {
                         if let Some(game) = game {
                             row(cx).width_percent(100.).align(Align::Center).gap(10.) + |cx| {

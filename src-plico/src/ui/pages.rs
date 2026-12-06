@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use chrono::{Datelike, Days, NaiveDate};
 use plico::{Elevation, Position};
 
@@ -648,20 +650,11 @@ impl Manager {
     pub(super) fn statistics(&mut self, cx: &mut UiContext) {
         let zh = self.chinese;
         let dark = self.dark;
-        let header_bg = Color::Literal(if dark { 0x111827 } else { 0xffffff });
         let today = self.catalog.settings.launch.logical_today();
 
         if !self.catalog.settings.launch.daily_stat {
             column(cx).width_percent(100.).height_percent(100.) + |cx| {
-                column(cx)
-                    .width_percent(100.)
-                    .padding_x(20.)
-                    .padding_y(14.)
-                    .background(header_bg)
-                    .border_bottom(1., subtle_border(dark))
-                    + |cx| {
-                        text(cx, tr(zh, "统计", "Statistics")).font_size(24).weight(700);
-                    };
+                statistics_header(cx, zh, dark);
                 column(cx)
                     .width_percent(100.)
                     .grow(1.)
@@ -710,11 +703,11 @@ impl Manager {
 
         let mut edit_game = None;
         let allow_chart_hover = !self.modal.is_open();
-        let hover = cx.state(|| (None::<u32>, None::<u32>));
-        let (previous_chart_hover, previous_row_hover) = *hover.read();
+        let hover = cx.state(|| None::<u32>);
+        let previous_row_hover = *hover.read();
         let mut chart_hover = None;
         let mut row_hover = None;
-        let bar_motion = std::time::Duration::from_millis(250);
+        let bar_motion = Duration::from_millis(250);
 
         let period_prefix = match (is_current_period, range) {
             (true, 0) => tr(zh, "本周游玩", "This week"),
@@ -726,15 +719,7 @@ impl Manager {
         };
 
         column(cx).width_percent(100.).height_percent(100.) + |cx| {
-            column(cx)
-                .width_percent(100.)
-                .padding_x(20.)
-                .padding_y(14.)
-                .background(header_bg)
-                .border_bottom(1., subtle_border(dark))
-                + |cx| {
-                    text(cx, tr(zh, "统计", "Statistics")).font_size(24).weight(700);
-                };
+            statistics_header(cx, zh, dark);
 
             column(cx)
                 .width_percent(100.)
@@ -783,6 +768,9 @@ impl Manager {
                             };
                             column(cx).grow(1.).end();
                             row(cx).align(Align::Center).gap(4.) + |cx| {
+                                if cx.viewport_size()[0] >= 800. {
+                                    icon(cx, &icons::CLOCK).size(14., 14.).color(Color::Muted);
+                                }
                                 text(cx, format!("{period_prefix}:"))
                                     .font_size(12)
                                     .color(Color::Muted)
@@ -989,6 +977,7 @@ impl Manager {
                             .border(1., subtle_border(dark))
                             + |cx| {
                                 row(cx).width_percent(100.).align(Align::Center).gap(8.) + |cx| {
+                                    icon(cx, &icons::GAMEPAD_2).size(16., 16.).color(Color::Muted);
                                     text(cx, tr(zh, "分游戏时长", "Playtime by game"))
                                         .width(0.)
                                         .grow(1.)
@@ -1041,8 +1030,7 @@ impl Manager {
                                             .font_size(13);
                                     };
                                 } else {
-                                    let reveal = chart_hover
-                                        .filter(|_| chart_hover != previous_chart_hover)
+                                    let reveal = settled_chart_hover(cx, (range, start), chart_hover)
                                         .and_then(|id| totals.iter().position(|(game, _)| games[*game].id == id));
                                     virtual_list(cx, totals.len(), 56.)
                                         .width_percent(100.)
@@ -1164,11 +1152,35 @@ impl Manager {
                     };
                 };
         };
-        hover.set((chart_hover, row_hover));
+        hover.set(row_hover);
         if let Some(id) = edit_game {
             self.open_daily_stats(id, date);
         }
     }
+}
+
+#[component]
+fn settled_chart_hover(
+    cx: &mut UiContext,
+    period: (usize, NaiveDate),
+    chart_hover: Option<u32>,
+) -> Option<u32> {
+    // Avoid scrolling and decoding covers for every segment swept by the pointer.
+    let target = chart_hover.map(|id| (period, id));
+    let state = cx.state(|| (None, None));
+    let (previous, mut deadline) = *state.read();
+    let now = cx.now();
+    if target != previous {
+        deadline = target.map(|_| now + Duration::from_millis(80));
+        state.set((target, deadline));
+    }
+    let deadline = deadline?;
+    if now < deadline {
+        cx.request_rebuild_at(deadline);
+        return None;
+    }
+    state.set((target, None));
+    chart_hover
 }
 
 #[component]
@@ -1344,6 +1356,26 @@ fn chart_background(dark: bool) -> Color {
     if dark { Color::Literal(0x111827) } else { Color::Literal(0xffffff) }
 }
 
+#[component]
+fn statistics_header(cx: &mut UiContext, zh: bool, dark: bool) {
+    row(cx)
+        .width_percent(100.)
+        .padding_x(20.)
+        .padding_y(14.)
+        .gap(10.)
+        .align(Align::Center)
+        .background(chart_background(dark))
+        .border_bottom(1., subtle_border(dark))
+        + |cx| {
+            icon(cx, &icons::CHART_NO_AXES_COLUMN)
+                .size(22., 22.)
+                .color(Color::Info);
+            text(cx, tr(zh, "统计", "Statistics"))
+                .font_size(24)
+                .weight(700);
+        };
+}
+
 fn period(date: NaiveDate, range: usize) -> (NaiveDate, NaiveDate, usize) {
     match range {
         0 => {
@@ -1437,6 +1469,8 @@ fn chart_tooltip<'a>(
     let width = (plot_width / 2. - 12.).min(350.);
     let height = 44. + 21. * (entries.len() + usize::from(hidden > 0)) as f32;
     let left = if x < plot_width / 2. { x + 12. } else { x - 12. - width };
+    // Keep the backdrop filter on the single visible tooltip.
+    let reduce_transparency = cx.display_preferences().reduce_transparency;
     column(cx)
         .position(Position::Absolute)
         .inset_left(left)
@@ -1445,6 +1479,8 @@ fn chart_tooltip<'a>(
         .padding(8.)
         .radius(8.)
         .background(card_surface(dark))
+        .background_alpha(if reduce_transparency { 1. } else { 0.78 })
+        .backdrop_blur(if reduce_transparency { 0. } else { 6. })
         .border(1., subtle_border(dark))
         .elevation(Elevation::SUBTLE)
         + |cx| {
